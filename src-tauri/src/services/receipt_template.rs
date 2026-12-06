@@ -169,23 +169,50 @@ fn html_unescape(s: &str) -> String {
         .replace("&quot;", "\"")
 }
 
-/// Very small HTML → lines parser (div/p/br + b/i/span styles).
+/// Very small HTML → lines parser (div/p/br/center + b/i/span styles).
 pub fn html_to_lines(html: &str, default_size: f64, allow_color: bool) -> Vec<RenderedLine> {
     let mut lines: Vec<RenderedLine> = Vec::new();
     let mut cur = RenderedLine::plain(String::new(), default_size);
     let mut buf = String::new();
+    let mut align_stack: Vec<String> = Vec::new();
+    let mut bold_depth: usize = 0;
+    let mut italic_depth: usize = 0;
     let chars: Vec<char> = html.chars().collect();
     let mut i = 0;
 
-    let flush_buf = |buf: &mut String, cur: &mut RenderedLine| {
+    let current_align = |stack: &[String]| -> String {
+        stack.last().cloned().unwrap_or_else(|| "left".into())
+    };
+
+    let flush_buf = |buf: &mut String, cur: &mut RenderedLine, bold_depth: usize, italic_depth: usize| {
         if !buf.is_empty() {
-            cur.text.push_str(&html_unescape(buf));
+            let text = html_unescape(buf);
+            if !text.trim().is_empty() {
+                if bold_depth > 0 {
+                    cur.bold = true;
+                }
+                if italic_depth > 0 {
+                    cur.italic = true;
+                }
+            }
+            cur.text.push_str(&text);
             buf.clear();
         }
     };
 
-    let push_line = |lines: &mut Vec<RenderedLine>, cur: &mut RenderedLine, default_size: f64| {
+    let push_line = |lines: &mut Vec<RenderedLine>,
+                     cur: &mut RenderedLine,
+                     default_size: f64,
+                     next_align: String,
+                     bold_depth: usize,
+                     italic_depth: usize,
+                     keep_style: bool| {
         let text = cur.text.trim_end().to_string();
+        let (font_size, color) = if keep_style {
+            (cur.font_size, cur.color.clone())
+        } else {
+            (default_size, "#000000".into())
+        };
         lines.push(RenderedLine {
             text,
             bold: cur.bold,
@@ -198,33 +225,100 @@ pub fn html_to_lines(html: &str, default_size: f64, allow_color: bool) -> Vec<Re
                 "#000000".into()
             },
         });
-        *cur = RenderedLine::plain(String::new(), default_size);
+        *cur = RenderedLine {
+            text: String::new(),
+            bold: bold_depth > 0,
+            italic: italic_depth > 0,
+            font_size,
+            align: next_align,
+            color,
+        };
     };
 
     while i < chars.len() {
         if chars[i] == '<' {
-            flush_buf(&mut buf, &mut cur);
+            flush_buf(&mut buf, &mut cur, bold_depth, italic_depth);
             let end = chars[i..].iter().position(|c| *c == '>').map(|p| i + p);
             let Some(end) = end else { break };
             let tag: String = chars[i + 1..end].iter().collect::<String>().to_lowercase();
             let tag_name = tag.split_whitespace().next().unwrap_or("");
             match tag_name {
-                "br" | "br/" => push_line(&mut lines, &mut cur, default_size),
-                "/p" | "/div" | "/li" => {
+                "br" | "br/" => {
+                    let next_align = current_align(&align_stack);
+                    push_line(
+                        &mut lines,
+                        &mut cur,
+                        default_size,
+                        next_align,
+                        bold_depth,
+                        italic_depth,
+                        true,
+                    );
+                }
+                "/p" | "/div" | "/li" | "/center" => {
+                    align_stack.pop();
+                    let next_align = current_align(&align_stack);
                     if !cur.text.is_empty() || lines.is_empty() {
-                        push_line(&mut lines, &mut cur, default_size);
-                    } else if cur.text.is_empty() {
-                        // keep empty line from <div><br></div>
+                        push_line(
+                            &mut lines,
+                            &mut cur,
+                            default_size,
+                            next_align,
+                            bold_depth,
+                            italic_depth,
+                            false,
+                        );
+                    } else {
+                        cur.align = next_align;
                     }
                 }
-                "b" | "strong" => cur.bold = true,
-                "/b" | "/strong" => cur.bold = false,
-                "i" | "em" => cur.italic = true,
-                "/i" | "/em" => cur.italic = false,
-                "p" | "div" => {
-                    if let Some(align) = extract_style_align(&tag) {
-                        cur.align = align;
+                "b" | "strong" => {
+                    bold_depth += 1;
+                    cur.bold = true;
+                }
+                "/b" | "/strong" => {
+                    bold_depth = bold_depth.saturating_sub(1);
+                }
+                "i" | "em" => {
+                    italic_depth += 1;
+                    cur.italic = true;
+                }
+                "/i" | "/em" => {
+                    italic_depth = italic_depth.saturating_sub(1);
+                }
+                "center" => {
+                    if !cur.text.is_empty() {
+                        let next_align = current_align(&align_stack);
+                        push_line(
+                            &mut lines,
+                            &mut cur,
+                            default_size,
+                            next_align,
+                            bold_depth,
+                            italic_depth,
+                            false,
+                        );
                     }
+                    align_stack.push("center".into());
+                    cur.align = "center".into();
+                }
+                "p" | "div" | "li" => {
+                    if !cur.text.is_empty() {
+                        let next_align = current_align(&align_stack);
+                        push_line(
+                            &mut lines,
+                            &mut cur,
+                            default_size,
+                            next_align,
+                            bold_depth,
+                            italic_depth,
+                            false,
+                        );
+                    }
+                    let inherited = extract_style_align(&tag)
+                        .unwrap_or_else(|| current_align(&align_stack));
+                    align_stack.push(inherited.clone());
+                    cur.align = inherited;
                     if let Some(size) = extract_style_font_size(&tag) {
                         cur.font_size = size;
                     }
@@ -235,6 +329,9 @@ pub fn html_to_lines(html: &str, default_size: f64, allow_color: bool) -> Vec<Re
                     }
                 }
                 "span" => {
+                    if let Some(align) = extract_style_align(&tag) {
+                        cur.align = align;
+                    }
                     if let Some(size) = extract_style_font_size(&tag) {
                         cur.font_size = size;
                     }
@@ -252,9 +349,18 @@ pub fn html_to_lines(html: &str, default_size: f64, allow_color: bool) -> Vec<Re
         buf.push(chars[i]);
         i += 1;
     }
-    flush_buf(&mut buf, &mut cur);
+    flush_buf(&mut buf, &mut cur, bold_depth, italic_depth);
     if !cur.text.is_empty() || lines.is_empty() {
-        push_line(&mut lines, &mut cur, default_size);
+        let next_align = current_align(&align_stack);
+        push_line(
+            &mut lines,
+            &mut cur,
+            default_size,
+            next_align,
+            bold_depth,
+            italic_depth,
+            false,
+        );
     }
     // Drop trailing empties beyond one
     while lines.len() > 1 && lines.last().map(|l| l.text.is_empty()).unwrap_or(false) {
@@ -291,12 +397,29 @@ fn extract_style_font_size(tag: &str) -> Option<f64> {
 }
 
 fn extract_style_align(tag: &str) -> Option<String> {
-    let lower = tag.to_lowercase();
-    if lower.contains("text-align:center") || lower.contains("align=\"center\"") {
+    // Strip all whitespace so `text-align: center;` and `text-align:center` both match.
+    let compact: String = tag
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if compact.contains("text-align:center")
+        || compact.contains("align=\"center\"")
+        || compact.contains("align='center'")
+        || compact.contains("align=center")
+    {
         Some("center".into())
-    } else if lower.contains("text-align:right") || lower.contains("align=\"right\"") {
+    } else if compact.contains("text-align:right")
+        || compact.contains("align=\"right\"")
+        || compact.contains("align='right'")
+        || compact.contains("align=right")
+    {
         Some("right".into())
-    } else if lower.contains("text-align:left") {
+    } else if compact.contains("text-align:left")
+        || compact.contains("align=\"left\"")
+        || compact.contains("align='left'")
+        || compact.contains("align=left")
+    {
         Some("left".into())
     } else {
         None
@@ -462,4 +585,34 @@ pub fn to_thermal_ascii(s: &str) -> String {
             _ => '?',
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_to_lines_preserves_css_center_with_space_and_bold() {
+        let html = r#"<div style="text-align: center;"><b>NDIMBELENTÉ</b></div><div style="text-align: center;">Ligne 1<br>Ligne 2</div><div>Gauche</div>"#;
+        let lines = html_to_lines(html, 9.0, false);
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0].text, "NDIMBELENTÉ");
+        assert_eq!(lines[0].align, "center");
+        assert!(lines[0].bold);
+        assert_eq!(lines[1].text, "Ligne 1");
+        assert_eq!(lines[1].align, "center");
+        assert!(!lines[1].bold);
+        assert_eq!(lines[2].text, "Ligne 2");
+        assert_eq!(lines[2].align, "center");
+        assert_eq!(lines[3].text, "Gauche");
+        assert_eq!(lines[3].align, "left");
+    }
+
+    #[test]
+    fn html_to_lines_inherits_nested_center_alignment() {
+        let html = r#"<div style="text-align: center;"><div>A</div><div>B</div></div><center>C</center>"#;
+        let lines = html_to_lines(html, 9.0, false);
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|l| l.align == "center"));
+    }
 }

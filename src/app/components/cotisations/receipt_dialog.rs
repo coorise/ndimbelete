@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::app::components::ui::{Button, ButtonVariant, Modal, Select, SelectOption};
+use crate::app::components::ui::{Button, ButtonVariant, Modal, Select, SelectOption, Switch};
 use crate::app::lib::cn;
 use crate::app::lib::{
     api, receipt_year_figures, today_payment_date, AppSettings, PaymentReceipt, PrintReceiptInput,
@@ -175,6 +175,7 @@ pub fn ReceiptDialog(receipt: RwSignal<Option<PaymentReceipt>>) -> impl IntoView
     let mode = RwSignal::new("mini".to_string());
     let printers = RwSignal::new(Vec::<PrinterInfo>::new());
     let printer_name = RwSignal::new(String::new());
+    let auto_cut = RwSignal::new(true);
     let busy = RwSignal::new(false);
     let message = RwSignal::new(Option::<String>::None);
     let error = RwSignal::new(Option::<String>::None);
@@ -190,6 +191,11 @@ pub fn ReceiptDialog(receipt: RwSignal<Option<PaymentReceipt>>) -> impl IntoView
         message.set(None);
         spawn_local(async move {
             if let Ok(s) = api::get_settings().await {
+                let enabled = !matches!(
+                    s.receipt_mini_auto_cut.trim().to_ascii_lowercase().as_str(),
+                    "off" | "false" | "none"
+                );
+                auto_cut.set(enabled);
                 settings.set(s);
             }
             match api::list_printers().await {
@@ -307,6 +313,16 @@ pub fn ReceiptDialog(receipt: RwSignal<Option<PaymentReceipt>>) -> impl IntoView
                     on_change=Callback::new(move |v: String| printer_name.set(v))
                 />
 
+                <Show when=move || mode.get() == "mini">
+                    <div class="pt-1">
+                        <Switch
+                            checked=Signal::derive(move || auto_cut.get())
+                            on_change=Callback::new(move |v: bool| auto_cut.set(v))
+                            label="Coupe automatique du papier"
+                        />
+                    </div>
+                </Show>
+
                 <div class="flex flex-wrap gap-2">
                     <Button
                         on_click=Callback::new(move |_| {
@@ -322,6 +338,11 @@ pub fn ReceiptDialog(receipt: RwSignal<Option<PaymentReceipt>>) -> impl IntoView
                                 return;
                             }
                             let fmt = mode.get_untracked();
+                            let cut = if auto_cut.get_untracked() {
+                                "on".to_string()
+                            } else {
+                                "off".to_string()
+                            };
                             let s = settings.get_untracked();
                             busy.set(true);
                             error.set(None);
@@ -330,6 +351,7 @@ pub fn ReceiptDialog(receipt: RwSignal<Option<PaymentReceipt>>) -> impl IntoView
                                 let input = PrintReceiptInput {
                                     printer_name: printer,
                                     receipt: to_payload(&r, &fmt, &s),
+                                    auto_cut: if fmt == "mini" { Some(cut) } else { None },
                                 };
                                 match api::print_receipt(&input).await {
                                     Ok(res) => {

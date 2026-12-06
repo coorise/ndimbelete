@@ -44,6 +44,9 @@ pub struct AppSettings {
     pub receipt_template_a4: String,
     pub receipt_template_mini: String,
     pub receipt_mini_width_mm: f64,
+    /// `auto` (cut on >= 70mm), `partial`, `full`, or `off`.
+    #[serde(default = "default_mini_auto_cut")]
+    pub receipt_mini_auto_cut: String,
     #[serde(default = "default_editor_mode")]
     pub receipt_editor_mode_a4: String,
     #[serde(default = "default_editor_mode")]
@@ -67,6 +70,10 @@ fn default_currency_unit() -> String {
 
 fn default_editor_mode() -> String {
     "template".into()
+}
+
+fn default_mini_auto_cut() -> String {
+    "on".into()
 }
 
 fn parse_markup_line(raw: &str) -> (String, bool, bool) {
@@ -153,6 +160,7 @@ impl Default for AppSettings {
             receipt_template_a4: default_a4_template(),
             receipt_template_mini: default_mini_template(),
             receipt_mini_width_mm: 58.0,
+            receipt_mini_auto_cut: default_mini_auto_cut(),
             receipt_editor_mode_a4: default_editor_mode(),
             receipt_editor_mode_mini: default_editor_mode(),
             receipt_fields_a4: default_a4_fields(),

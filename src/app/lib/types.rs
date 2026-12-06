@@ -310,6 +310,8 @@ pub struct AppSettings {
     pub receipt_template_mini: String,
     #[serde(default = "default_mini_width")]
     pub receipt_mini_width_mm: f64,
+    #[serde(default = "default_mini_auto_cut")]
+    pub receipt_mini_auto_cut: String,
     #[serde(default = "default_editor_mode")]
     pub receipt_editor_mode_a4: String,
     #[serde(default = "default_editor_mode")]
@@ -365,6 +367,10 @@ fn plain_lines_to_html(plain: &str) -> String {
 
 fn default_mini_width() -> f64 {
     58.0
+}
+
+fn default_mini_auto_cut() -> String {
+    "on".into()
 }
 
 fn template_to_fields(tpl: &str) -> Vec<ReceiptField> {
@@ -437,6 +443,7 @@ impl Default for AppSettings {
             receipt_template_a4: default_a4_template(),
             receipt_template_mini: default_mini_template(),
             receipt_mini_width_mm: default_mini_width(),
+            receipt_mini_auto_cut: default_mini_auto_cut(),
             receipt_editor_mode_a4: default_editor_mode(),
             receipt_editor_mode_mini: default_editor_mode(),
             receipt_fields_a4: default_a4_fields(),
@@ -648,6 +655,8 @@ pub struct ReceiptPrintPayload {
 pub struct PrintReceiptInput {
     pub printer_name: String,
     pub receipt: ReceiptPrintPayload,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_cut: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
