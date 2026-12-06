@@ -104,6 +104,7 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
         receipt_mini_width_mm: read_setting(&conn, "receipt_mini_width_mm", "58")
             .parse()
             .unwrap_or(58.0),
+        receipt_mini_auto_cut: read_setting(&conn, "receipt_mini_auto_cut", "on"),
         receipt_editor_mode_a4: read_setting(&conn, "receipt_editor_mode_a4", "template"),
         receipt_editor_mode_mini: read_setting(&conn, "receipt_editor_mode_mini", "template"),
         receipt_fields_a4: fields_a4,
@@ -154,6 +155,10 @@ pub fn update_settings(
             settings.receipt_template_mini.as_str(),
         ),
         ("receipt_mini_width_mm", mini_w.as_str()),
+        (
+            "receipt_mini_auto_cut",
+            settings.receipt_mini_auto_cut.as_str(),
+        ),
         (
             "receipt_editor_mode_a4",
             settings.receipt_editor_mode_a4.as_str(),

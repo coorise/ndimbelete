@@ -3,7 +3,7 @@ use leptos::task::spawn_local;
 
 use crate::app::components::settings::ReceiptFormBuilder;
 use crate::app::components::ui::{
-    Button, ButtonVariant, Input, RichTextEditor, TabItem, Tabs, TextArea,
+    Button, ButtonVariant, Input, RichTextEditor, Switch, TabItem, Tabs, TextArea,
 };
 use crate::app::hooks::use_auth;
 use crate::app::i18n::use_i18n;
@@ -418,17 +418,42 @@ pub fn SettingsPage() -> impl IntoView {
                     </div>
 
                     <Show when=move || receipt_mode.get() == "mini">
-                        <Input
-                            label="Largeur Mini(POS) (mm)"
-                            r#type="number"
-                            value=mini_width
-                            on_input=Callback::new(move |v: String| {
-                                if let Ok(n) = v.replace(',', ".").parse::<f64>() {
-                                    settings.update(|s| s.receipt_mini_width_mm = n);
-                                }
-                            })
-                            disabled_signal=inputs_readonly
-                        />
+                        <div class="flex flex-col gap-3">
+                            <Input
+                                label="Largeur Mini(POS) (mm)"
+                                r#type="number"
+                                value=mini_width
+                                on_input=Callback::new(move |v: String| {
+                                    if let Ok(n) = v.replace(',', ".").parse::<f64>() {
+                                        settings.update(|s| s.receipt_mini_width_mm = n);
+                                    }
+                                })
+                                disabled_signal=inputs_readonly
+                            />
+                            <Switch
+                                checked=Signal::derive(move || {
+                                    !matches!(
+                                        settings
+                                            .get()
+                                            .receipt_mini_auto_cut
+                                            .trim()
+                                            .to_ascii_lowercase()
+                                            .as_str(),
+                                        "off" | "false" | "none"
+                                    )
+                                })
+                                on_change=Callback::new(move |enabled: bool| {
+                                    if inputs_readonly.get_untracked() {
+                                        return;
+                                    }
+                                    settings.update(|s| {
+                                        s.receipt_mini_auto_cut =
+                                            if enabled { "on".into() } else { "off".into() };
+                                    });
+                                })
+                                label="Coupe automatique du papier (par défaut)"
+                            />
+                        </div>
                     </Show>
 
                     <Show when=move || editor_mode.get() == "template">

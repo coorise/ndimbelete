@@ -264,7 +264,13 @@ pub fn print_receipt_native(
     let lines = build_receipt_lines(payload, settings);
     #[cfg(windows)]
     {
-        crate::services::win_gdi_print::print_receipt_lines(printer_name, payload, &lines)
+        crate::services::win_gdi_print::print_receipt_lines(
+            printer_name,
+            payload,
+            &lines,
+            settings.receipt_mini_width_mm,
+            &settings.receipt_mini_auto_cut,
+        )
     }
     #[cfg(not(windows))]
     {

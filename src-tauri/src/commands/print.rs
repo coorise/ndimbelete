@@ -15,6 +15,8 @@ use crate::state::AppState;
 pub struct PrintReceiptInput {
     pub printer_name: String,
     pub receipt: ReceiptPrintPayload,
+    #[serde(default)]
+    pub auto_cut: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,7 +64,12 @@ pub fn print_receipt(
     if input.printer_name.trim().is_empty() {
         return Err("Sélectionnez une imprimante.".into());
     }
-    let settings = load_settings(&state)?;
+    let mut settings = load_settings(&state)?;
+    if let Some(cut) = input.auto_cut.as_deref() {
+        if !cut.trim().is_empty() {
+            settings.receipt_mini_auto_cut = cut.trim().to_string();
+        }
+    }
     let format = input.receipt.format.clone();
     let path = temp_receipt_path(&format);
     let _ = write_receipt_pdf(&input.receipt, &settings, &path);
