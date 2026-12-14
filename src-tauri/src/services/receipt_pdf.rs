@@ -190,15 +190,19 @@ pub fn write_receipt_pdf(
     Ok(())
 }
 
-/// List installed desktop printers (Windows).
+/// List installed desktop printers (Windows, macOS, Linux).
 pub fn list_system_printers() -> Result<Vec<PrinterInfo>, String> {
     #[cfg(windows)]
     {
         list_printers_windows()
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        Err("Liste des imprimantes disponible uniquement sous Windows.".into())
+        crate::services::unix_print::list_printers_unix()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        Err("Liste des imprimantes non prise en charge sur ce système.".into())
     }
 }
 
@@ -255,7 +259,7 @@ Get-CimInstance Win32_Printer | Select-Object Name,@{N='Default';E={$_.Default}}
         .collect())
 }
 
-/// Send receipt to a named Windows printer.
+/// Send receipt to a named system printer (Windows, macOS, Linux).
 pub fn print_receipt_native(
     printer_name: &str,
     payload: &ReceiptPrintPayload,
@@ -272,9 +276,13 @@ pub fn print_receipt_native(
             &settings.receipt_mini_auto_cut,
         )
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        crate::services::unix_print::print_receipt_lines(printer_name, payload, settings, &lines)
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = (printer_name, payload, lines);
-        Err("Impression native disponible uniquement sous Windows.".into())
+        Err("Impression native non prise en charge sur ce système.".into())
     }
 }
