@@ -28,7 +28,7 @@ jobs:
         include:
           - platform: windows-latest
             args: ""
-          - platform: macos-latest
+          - platform: macos-15-intel
             args: "--target universal-apple-darwin"
           - platform: ubuntu-22.04
             args: ""
@@ -48,7 +48,7 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Add macOS compilation targets (Apple Silicon + Intel Universal)
-        if: matrix.platform == 'macos-latest'
+        if: startsWith(matrix.platform, 'macos-')
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Install dependencies (Ubuntu only)
