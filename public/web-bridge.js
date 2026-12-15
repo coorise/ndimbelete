@@ -246,10 +246,22 @@
           `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${file}`,
       });
       let raw = await idbGet(IDB_KEY);
-      if (!raw) {
-        raw = await fetchRemoteSnapshotBytes();
+      let db = raw ? new SQL.Database(new Uint8Array(raw)) : null;
+      if (db) {
+        ensureSchemaAndSeed(db);
+        // If a previous visit cached an empty DB (0 staff), automatically load the baked/remote seed.
+        const staffCount = Number(scalar(db, "SELECT COUNT(*) FROM staff") || 0);
+        if (staffCount === 0) {
+          const remote = await fetchRemoteSnapshotBytes();
+          if (remote) {
+            db.close();
+            db = new SQL.Database(new Uint8Array(remote));
+          }
+        }
+      } else {
+        const remote = await fetchRemoteSnapshotBytes();
+        db = remote ? new SQL.Database(new Uint8Array(remote)) : new SQL.Database();
       }
-      const db = raw ? new SQL.Database(new Uint8Array(raw)) : new SQL.Database();
       ensureSchemaAndSeed(db);
       dbInstance = db;
       await persistDb();
@@ -1058,6 +1070,50 @@
         const cfg = window.__NDIMBELENTE_FIREBASE_CONFIG__;
         return cfg ? `firebase://${cfg.projectId}` : null;
       }
+
+      case "collab_probe": {
+        const remote = await fetchRemoteSnapshotBytes();
+        return {
+          reachable: true,
+          has_head: Boolean(remote),
+          commit_count: remote ? 1 : 0,
+          message: remote
+            ? "Base distante Firebase accessible."
+            : "Connecté à Firebase (aucune sauvegarde distante trouvée pour l'instant).",
+        };
+      }
+
+      case "collab_connect": {
+        const remote = await fetchRemoteSnapshotBytes();
+        if (!remote) {
+          throw new Error(
+            "Aucune sauvegarde distante trouvée sur Firebase Storage (snapshots/latest.db.gz). Publiez d'abord un snapshot depuis l'application ou activez Firebase Storage."
+          );
+        }
+        const SQL = await window.initSqlJs({
+          locateFile: (file) =>
+            `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${file}`,
+        });
+        dbInstance = new SQL.Database(remote);
+        ensureSchemaAndSeed(dbInstance);
+        await persistDb();
+
+        let session = null;
+        if (args.username && args.password) {
+          session = await invoke("login", {
+            input: { username: args.username, password: args.password },
+          });
+        }
+        const status = await invoke("collab_status");
+        return {
+          needsRemoteLogin: !session,
+          status,
+          session,
+        };
+      }
+
+      case "collab_disconnect":
+        return null;
 
       case "collab_status": {
         const isMember = Boolean(currentMemberId());
