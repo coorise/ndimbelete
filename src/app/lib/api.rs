@@ -19,10 +19,26 @@ fn err_to_string(err: JsValue) -> String {
     if let Some(s) = err.as_string() {
         return s;
     }
+    if let Ok(msg) = js_sys::Reflect::get(&err, &JsValue::from_str("message")) {
+        if let Some(s) = msg.as_string() {
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
     js_sys::JSON::stringify(&err)
         .ok()
         .and_then(|s| s.as_string())
+        .filter(|s| s != "{}")
         .unwrap_or_else(|| "Erreur inconnue".into())
+}
+
+/// True when running in the static browser build (via `web-bridge.js`) rather than Tauri desktop.
+pub fn is_web_mode() -> bool {
+    web_sys::window()
+        .and_then(|w| js_sys::Reflect::get(&w, &JsValue::from_str("__NDIMBELENTE_WEB__")).ok())
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }
 
 /// Low-level invoke that maps rejected promises to `Err(String)`.

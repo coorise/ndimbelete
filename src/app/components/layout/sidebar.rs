@@ -204,6 +204,7 @@ pub fn Sidebar(
             </nav>
 
             <div class="mt-3 shrink-0 border-t border-[var(--border)] pt-3">
+                <Show when=move || !crate::app::lib::api::is_web_mode()>
                 <button
                     type="button"
                     class=move || {
@@ -236,6 +237,7 @@ pub fn Sidebar(
                         "Rechercher mise à jour"
                     </span>
                 </button>
+                </Show>
                 <p class=move || {
                     cn(&[
                         "mt-1 px-2 text-[10px] text-[var(--muted)]",

@@ -513,7 +513,7 @@
         const ident = (username || "").trim();
         const staffRow = queryOne(
           db,
-          "SELECT id, password_hash, is_active FROM staff WHERE username = ?",
+          "SELECT id, password_hash, is_active FROM staff WHERE LOWER(TRIM(username)) = LOWER(TRIM(?))",
           [ident]
         );
         if (staffRow) {
@@ -1342,12 +1342,12 @@
       case "check_for_update":
         return {
           available: false,
-          current_version: "0.1.18",
-          latest_version: "0.1.18",
+          currentVersion: "0.1.18",
+          latestVersion: "0.1.18",
           channel: "web",
-          release_url: null,
-          download_url: null,
-          asset_name: null,
+          releaseUrl: null,
+          downloadUrl: null,
+          assetName: null,
           notes: "Version Web statique à jour.",
         };
 
@@ -1357,6 +1357,7 @@
     }
   }
 
+  window.__NDIMBELENTE_WEB__ = true;
   window.__TAURI__ = {
     core: { invoke },
     event: {
