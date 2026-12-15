@@ -2,9 +2,25 @@
 
 use argon2::{
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
-    Argon2,
+    Algorithm, Argon2, Params, Version,
 };
 use rand_core::OsRng;
+
+/// Default initial password for association members: `[CarteID]0000`.
+pub fn default_member_password(card_number: &str) -> String {
+    format!("{}0000", card_number.trim())
+}
+
+/// Faster Argon2id hash for bulk member backfill / Excel import (still verified by `verify_password`).
+pub fn hash_password_fast(password: &str) -> Result<String, String> {
+    let salt = SaltString::generate(&mut OsRng);
+    let params = Params::new(4096, 1, 1, None).map_err(|e| format!("Argon2 params: {e}"))?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    argon2
+        .hash_password(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|e| format!("Password hashing failed: {e}"))
+}
 
 /// Normalize recovery answers: trim + lowercase before hashing / verifying.
 pub fn normalize_recovery_answer(answer: &str) -> String {

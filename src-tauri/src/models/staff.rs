@@ -96,6 +96,16 @@ pub struct UpdateMyProfileInput {
     pub recovery_school: Option<String>,
     /// Non-empty → update recovery color hash. Empty / None → leave unchanged.
     pub recovery_color: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub address: Option<String>,
+    #[serde(default)]
+    pub address_complement: Option<String>,
+    #[serde(default)]
+    pub postal_code: Option<String>,
+    #[serde(default)]
+    pub city: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,8 +122,18 @@ pub struct RecoveryStatus {
     pub has_hints: bool,
 }
 
+fn default_account_type() -> String {
+    "staff".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionInfo {
     pub staff: Staff,
     pub permissions: Vec<String>,
+    /// `"staff"` or `"member"`
+    #[serde(default = "default_account_type")]
+    pub account_type: String,
+    /// Populated when `account_type == "member"`.
+    #[serde(default)]
+    pub member_id: Option<String>,
 }

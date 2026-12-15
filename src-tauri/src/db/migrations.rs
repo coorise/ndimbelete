@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS members (
     notes TEXT,
     member_role_id TEXT REFERENCES member_roles(id),
     payment_method TEXT NOT NULL DEFAULT 'cash',
+    password_hash TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -146,6 +147,42 @@ fn backfill_staff_names(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Set default Argon2 password (`[CarteID]0000`) for any existing member without a password yet.
+fn backfill_member_passwords(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT id, card_number FROM members
+         WHERE TRIM(COALESCE(password_hash, '')) = '' AND TRIM(COALESCE(card_number, '')) != ''",
+    )?;
+    let rows: Vec<(String, String)> = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    if rows.is_empty() {
+        return Ok(());
+    }
+    conn.execute_batch("BEGIN IMMEDIATE;")?;
+    let res = (|| -> Result<()> {
+        for (id, card) in rows {
+            let plain = crate::services::auth_service::default_member_password(&card);
+            if let Ok(hash) = crate::services::auth_service::hash_password_fast(&plain) {
+                conn.execute(
+                    "UPDATE members SET password_hash = ?1 WHERE id = ?2",
+                    rusqlite::params![hash, id],
+                )?;
+            }
+        }
+        Ok(())
+    })();
+    match res {
+        Ok(()) => conn.execute_batch("COMMIT;")?,
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 /// Official AG meeting dates for year 2026 (association card).
 fn meeting_date_for(year: i32, month: i32) -> String {
     if year == 2026 {
@@ -199,6 +236,8 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     add_column_if_missing(conn, "ALTER TABLE staff ADD COLUMN first_name TEXT NOT NULL DEFAULT '';")?;
     add_column_if_missing(conn, "ALTER TABLE staff ADD COLUMN last_name TEXT NOT NULL DEFAULT '';")?;
     backfill_staff_names(conn)?;
+    add_column_if_missing(conn, "ALTER TABLE members ADD COLUMN password_hash TEXT;")?;
+    backfill_member_passwords(conn)?;
 
     // Member roles + payment method (Excel VIREMENT BANQUAIRE split).
     conn.execute_batch(

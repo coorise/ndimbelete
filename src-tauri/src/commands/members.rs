@@ -17,6 +17,9 @@ fn now_iso() -> String {
 #[tauri::command]
 pub fn list_members(state: State<'_, AppState>) -> Result<Vec<Member>, String> {
     let conn = state.db.lock();
+    if let Some(self_mid) = state.current_member_id() {
+        return Ok(vec![get_member_by_id(&conn, &self_mid)?]);
+    }
     let mut stmt = conn
         .prepare(&format!(
             "SELECT {MEMBER_SELECT}
@@ -35,6 +38,11 @@ pub fn list_members(state: State<'_, AppState>) -> Result<Vec<Member>, String> {
 #[tauri::command]
 pub fn get_member(state: State<'_, AppState>, id: String) -> Result<Member, String> {
     let conn = state.db.lock();
+    if let Some(self_mid) = state.current_member_id() {
+        if id != self_mid {
+            return Err("Accès non autorisé".into());
+        }
+    }
     get_member_by_id(&conn, &id)
 }
 
@@ -57,13 +65,24 @@ pub fn create_member(
         input.bank_transfer_status.as_deref(),
     )?;
 
+    let raw_pw = input
+        .password
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| {
+            crate::services::auth_service::default_member_password(input.card_number.trim())
+        });
+    let password_hash = crate::services::auth_service::hash_password(&raw_pw)?;
+
     conn.execute(
         "INSERT INTO members (
             id, card_number, last_name, first_name, adhesion_fee,
             address, address_complement, postal_code, city, phone, email,
             bank_transfer_status, status, notes, member_role_id, payment_method,
-            created_at, updated_at
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'active',?13,?14,?15,?16,?16)",
+            password_hash, created_at, updated_at
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'active',?13,?14,?15,?16,?17,?17)",
         params![
             id,
             input.card_number.trim(),
@@ -80,6 +99,7 @@ pub fn create_member(
             input.notes,
             role_id,
             payment_method,
+            password_hash,
             now,
         ],
     )
@@ -152,6 +172,35 @@ pub fn update_member(
 
     if n == 0 {
         return Err("Membre introuvable".into());
+    }
+
+    if let Some(pw) = input.password.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let hash = crate::services::auth_service::hash_password(pw)?;
+        conn.execute(
+            "UPDATE members SET password_hash = ?1 WHERE id = ?2",
+            params![hash, input.id],
+        )
+        .map_err(|e| e.to_string())?;
+    } else {
+        // Ensure a default password exists if member had none yet.
+        let existing_hash: Option<String> = conn
+            .query_row(
+                "SELECT password_hash FROM members WHERE id = ?1",
+                [&input.id],
+                |r| r.get(0),
+            )
+            .ok()
+            .flatten();
+        if existing_hash.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            let def_pw =
+                crate::services::auth_service::default_member_password(input.card_number.trim());
+            let hash = crate::services::auth_service::hash_password_fast(&def_pw)?;
+            conn.execute(
+                "UPDATE members SET password_hash = ?1 WHERE id = ?2",
+                params![hash, input.id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
     }
 
     crate::commands::note(

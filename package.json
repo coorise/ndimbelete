@@ -7,6 +7,9 @@
     "css:watch": "bunx @tailwindcss/cli -i ./src/styles/input.css -o ./styles.css --watch",
     "trunk:serve": "bun run scripts/trunk.mjs serve",
     "trunk:build": "bun run scripts/trunk.mjs build",
+    "web:config": "bun run scripts/generate-firebase-config.mjs",
+    "web:build": "bun run web:config && bun run css:build && bun run trunk:build",
+    "web:serve": "bun run scripts/serve-web.mjs",
     "cache:sweep": "cargo sweep --installed && cargo sweep --maxsize 4GB"
   },
   "devDependencies": {

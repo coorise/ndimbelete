@@ -204,6 +204,7 @@ fn MembersList(
     let payment_method = RwSignal::new("cash".into());
     let status = RwSignal::new("active".into());
     let notes = RwSignal::new(String::new());
+    let password = RwSignal::new(String::new());
     let form_error = RwSignal::new(Option::<String>::None);
     let selected = RwSignal::new(Vec::<String>::new());
     let view_mode = RwSignal::new("table".to_string());
@@ -313,6 +314,7 @@ fn MembersList(
         sync_payment_for_role(&default_role, &list, payment_method);
         status.set("active".into());
         notes.set(String::new());
+        password.set(String::new());
         form_error.set(None);
     };
 
@@ -338,6 +340,7 @@ fn MembersList(
         sync_payment_for_role(&rid, &list, payment_method);
         status.set(m.status.clone());
         notes.set(m.notes.clone().unwrap_or_default());
+        password.set(String::new());
     };
 
     let opt = |s: String| {
@@ -534,6 +537,7 @@ fn MembersList(
                                         notes: m.notes.clone(),
                                         member_role_id,
                                         payment_method,
+                                        password: None,
                                     };
                                     if let Err(e) = api::update_member(input).await {
                                         error.set(Some(e));
@@ -863,6 +867,13 @@ fn MembersList(
                     <Input label="Ville" value=city.into() on_input=Callback::new(move |v| city.set(v)) />
                     <Input label="Téléphone" value=phone.into() on_input=Callback::new(move |v| phone.set(v)) />
                     <Input label="Email" value=email.into() on_input=Callback::new(move |v| email.set(v)) />
+                    <Input
+                        label="Mot de passe (accès membre)"
+                        r#type="password"
+                        value=password.into()
+                        on_input=Callback::new(move |v| password.set(v))
+                        placeholder="Par défaut : [N°Carte]0000"
+                    />
                     <Show when=move || editing.get().is_some()>
                         <Select label="Statut" options=status_options value=status.into() on_change=Callback::new(move |v| status.set(v)) />
                     </Show>
@@ -911,6 +922,7 @@ fn MembersList(
                                     notes: opt(notes.get_untracked()),
                                     member_role_id: role_id_opt,
                                     payment_method: pm_opt,
+                                    password: opt(password.get_untracked()),
                                 })
                                 .await
                                 .map(|_| ())
@@ -930,6 +942,7 @@ fn MembersList(
                                     notes: opt(notes.get_untracked()),
                                     member_role_id: role_id_opt,
                                     payment_method: pm_opt,
+                                    password: opt(password.get_untracked()),
                                 })
                                 .await
                                 .map(|_| ())

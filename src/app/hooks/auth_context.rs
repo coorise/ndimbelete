@@ -91,7 +91,16 @@ impl AuthContext {
         Signal::derive(move || {
             self.session
                 .get()
-                .map(|s| s.staff.username == "root" || s.staff.is_founder)
+                .map(|s| !s.is_member() && (s.staff.username == "root" || s.staff.is_founder))
+                .unwrap_or(false)
+        })
+    }
+
+    pub fn is_member(self) -> Signal<bool> {
+        Signal::derive(move || {
+            self.session
+                .get()
+                .map(|s| s.is_member())
                 .unwrap_or(false)
         })
     }

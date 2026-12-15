@@ -723,114 +723,6 @@ pub fn CotisationsPage() -> impl IntoView {
                         </button>
                     </Show>
                 </div>
-                <div class="flex flex-col gap-1">
-                    <span class="text-sm font-medium">"Statut"</span>
-                    <div class="flex flex-wrap gap-2">
-                        <button
-                            type="button"
-                            class=move || cotisation_chip_class(payment_filter.get() == "paid")
-                            on:click=move |_| {
-                                if payment_filter.get_untracked() == "paid" {
-                                    payment_filter.set(String::new());
-                                } else {
-                                    payment_filter.set("paid".into());
-                                }
-                                reset_lazy_window();
-                            }
-                        >
-                            {move || {
-                                let n = status_counts.get().0;
-                                if period_filter.get().is_empty() {
-                                    format!("Soldés ({n})")
-                                } else {
-                                    format!("Payés ({n})")
-                                }
-                            }}
-                        </button>
-                        <button
-                            type="button"
-                            class=move || cotisation_chip_class(payment_filter.get() == "unpaid")
-                            on:click=move |_| {
-                                if payment_filter.get_untracked() == "unpaid" {
-                                    payment_filter.set(String::new());
-                                } else {
-                                    payment_filter.set("unpaid".into());
-                                }
-                                reset_lazy_window();
-                            }
-                        >
-                            {move || {
-                                let n = status_counts.get().1;
-                                if period_filter.get().is_empty() {
-                                    format!("Non soldés ({n})")
-                                } else {
-                                    format!("Non payés ({n})")
-                                }
-                            }}
-                        </button>
-                        <button
-                            type="button"
-                            class=move || cotisation_chip_class(payment_filter.get() == "debt")
-                            on:click=move |_| {
-                                if payment_filter.get_untracked() == "debt" {
-                                    payment_filter.set(String::new());
-                                } else {
-                                    payment_filter.set("debt".into());
-                                }
-                                reset_lazy_window();
-                            }
-                        >
-                            {move || format!("Avec dette ({})", status_counts.get().2)}
-                        </button>
-                        <button
-                            type="button"
-                            class=move || cotisation_chip_class(payment_filter.get() == "surplus")
-                            on:click=move |_| {
-                                if payment_filter.get_untracked() == "surplus" {
-                                    payment_filter.set(String::new());
-                                } else {
-                                    payment_filter.set("surplus".into());
-                                }
-                                reset_lazy_window();
-                            }
-                        >
-                            {move || format!("Avec surplus ({})", status_counts.get().3)}
-                        </button>
-                    </div>
-                </div>
-                <div class="flex flex-col gap-1">
-                    <span class="text-sm font-medium">"Paiement"</span>
-                    <div class="flex flex-wrap gap-2">
-                        <button
-                            type="button"
-                            class=move || cotisation_chip_class(pay_method_filter.get() == "bank_transfer")
-                            on:click=move |_| {
-                                if pay_method_filter.get_untracked() == "bank_transfer" {
-                                    pay_method_filter.set(String::new());
-                                } else {
-                                    pay_method_filter.set("bank_transfer".into());
-                                }
-                                reset_lazy_window();
-                            }
-                        >
-                            "Banque"
-                        </button>
-                        <button
-                            type="button"
-                            class=move || cotisation_chip_class(pay_method_filter.get() == "cash")
-                            on:click=move |_| {
-                                if pay_method_filter.get_untracked() == "cash" {
-                                    pay_method_filter.set(String::new());
-                                } else {
-                                    pay_method_filter.set("cash".into());
-                                }
-                                reset_lazy_window();
-                            }
-                        >
-                            "Espèces"
-                        </button>
-                    </div>
-                </div>
                 <button
                     type="button"
                     class=move || {
@@ -850,38 +742,221 @@ pub fn CotisationsPage() -> impl IntoView {
                         }
                     }}
                 </button>
-                <div class="flex rounded-xl border border-[var(--border)] p-1">
-                    <button
-                        type="button"
-                        class=move || {
-                            if view_mode.get() == "table" {
-                                "rounded-lg bg-[var(--brand)] px-3 py-1.5 text-xs font-semibold text-white"
-                            } else {
-                                "rounded-lg px-3 py-1.5 text-xs font-semibold"
+            </div>
+
+            <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-3">
+                    <div class="flex rounded-xl border border-[var(--border)] p-1">
+                        <button
+                            type="button"
+                            class=move || {
+                                if view_mode.get() == "table" {
+                                    "rounded-lg bg-[var(--brand)] px-3 py-1.5 text-xs font-semibold text-white"
+                                } else {
+                                    "rounded-lg px-3 py-1.5 text-xs font-semibold"
+                                }
                             }
-                        }
-                        on:click=move |_| view_mode.set("table".into())
-                    >
-                        "Tableau"
-                    </button>
-                    <button
-                        type="button"
-                        class=move || {
-                            if view_mode.get() == "grid" {
-                                "rounded-lg bg-[var(--brand)] px-3 py-1.5 text-xs font-semibold text-white"
-                            } else {
-                                "rounded-lg px-3 py-1.5 text-xs font-semibold"
+                            on:click=move |_| view_mode.set("table".into())
+                        >
+                            "Tableau"
+                        </button>
+                        <button
+                            type="button"
+                            class=move || {
+                                if view_mode.get() == "grid" {
+                                    "rounded-lg bg-[var(--brand)] px-3 py-1.5 text-xs font-semibold text-white"
+                                } else {
+                                    "rounded-lg px-3 py-1.5 text-xs font-semibold"
+                                }
                             }
-                        }
-                        on:click=move |_| view_mode.set("grid".into())
-                    >
-                        "Grille"
-                    </button>
+                            on:click=move |_| view_mode.set("grid".into())
+                        >
+                            "Grille"
+                        </button>
+                    </div>
+                    <p class="text-sm text-[var(--muted)]">
+                        {move || format!("{} membre(s)", filtered_total.get())}
+                    </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <Show when=move || can_write.get() && !selected.get().is_empty()>
+                        <Button
+                            variant=ButtonVariant::Danger
+                            on_click=Callback::new(move |_| {
+                                batch_delete_confirm.set(true);
+                            })
+                        >
+                            {move || format!("Supprimer ({})", selected.get().len())}
+                        </Button>
+                    </Show>
+                    <Show when=move || view_mode.get() == "grid">
+                        <TableFullscreenToggle />
+                    </Show>
                 </div>
             </div>
 
             <Show when=move || advanced_open.get()>
-                <div class="flex flex-col gap-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[var(--shadow)]">
+                <div class="flex shrink-0 flex-col gap-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[var(--shadow)]">
+                    <div class="flex flex-wrap items-end gap-4">
+                        <div class="flex flex-col gap-1">
+                            <span class="text-sm font-medium">"Statut"</span>
+                            <div class="flex flex-wrap gap-2">
+                                <button
+                                    type="button"
+                                    class=move || cotisation_chip_class(payment_filter.get() == "paid")
+                                    on:click=move |_| {
+                                        if payment_filter.get_untracked() == "paid" {
+                                            payment_filter.set(String::new());
+                                        } else {
+                                            payment_filter.set("paid".into());
+                                        }
+                                        reset_lazy_window();
+                                    }
+                                >
+                                    {move || {
+                                        let n = status_counts.get().0;
+                                        if period_filter.get().is_empty() {
+                                            format!("Soldés ({n})")
+                                        } else {
+                                            format!("Payés ({n})")
+                                        }
+                                    }}
+                                </button>
+                                <button
+                                    type="button"
+                                    class=move || cotisation_chip_class(payment_filter.get() == "unpaid")
+                                    on:click=move |_| {
+                                        if payment_filter.get_untracked() == "unpaid" {
+                                            payment_filter.set(String::new());
+                                        } else {
+                                            payment_filter.set("unpaid".into());
+                                        }
+                                        reset_lazy_window();
+                                    }
+                                >
+                                    {move || {
+                                        let n = status_counts.get().1;
+                                        if period_filter.get().is_empty() {
+                                            format!("Non soldés ({n})")
+                                        } else {
+                                            format!("Non payés ({n})")
+                                        }
+                                    }}
+                                </button>
+                                <button
+                                    type="button"
+                                    class=move || cotisation_chip_class(payment_filter.get() == "debt")
+                                    on:click=move |_| {
+                                        if payment_filter.get_untracked() == "debt" {
+                                            payment_filter.set(String::new());
+                                        } else {
+                                            payment_filter.set("debt".into());
+                                        }
+                                        reset_lazy_window();
+                                    }
+                                >
+                                    {move || format!("Avec dette ({})", status_counts.get().2)}
+                                </button>
+                                <button
+                                    type="button"
+                                    class=move || cotisation_chip_class(payment_filter.get() == "surplus")
+                                    on:click=move |_| {
+                                        if payment_filter.get_untracked() == "surplus" {
+                                            payment_filter.set(String::new());
+                                        } else {
+                                            payment_filter.set("surplus".into());
+                                        }
+                                        reset_lazy_window();
+                                    }
+                                >
+                                    {move || format!("Avec surplus ({})", status_counts.get().3)}
+                                </button>
+                            </div>
+                        </div>
+                        <div class="flex flex-col gap-1">
+                            <span class="text-sm font-medium">"Paiement"</span>
+                            <div class="flex flex-wrap gap-2">
+                                <button
+                                    type="button"
+                                    class=move || cotisation_chip_class(pay_method_filter.get() == "bank_transfer")
+                                    on:click=move |_| {
+                                        if pay_method_filter.get_untracked() == "bank_transfer" {
+                                            pay_method_filter.set(String::new());
+                                        } else {
+                                            pay_method_filter.set("bank_transfer".into());
+                                        }
+                                        reset_lazy_window();
+                                    }
+                                >
+                                    "Banque"
+                                </button>
+                                <button
+                                    type="button"
+                                    class=move || cotisation_chip_class(pay_method_filter.get() == "cash")
+                                    on:click=move |_| {
+                                        if pay_method_filter.get_untracked() == "cash" {
+                                            pay_method_filter.set(String::new());
+                                        } else {
+                                            pay_method_filter.set("cash".into());
+                                        }
+                                        reset_lazy_window();
+                                    }
+                                >
+                                    "Espèces"
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="grid gap-3 sm:grid-cols-3">
+                        <div class="rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-4 py-3">
+                            <p class="text-xs font-medium text-[var(--muted)]">
+                                {move || {
+                                    let n = period_filter.get().len();
+                                    if n == 0 {
+                                        "Payé / Dû (année)".to_string()
+                                    } else if n == 1 {
+                                        "Payé / Dû (mois)".to_string()
+                                    } else {
+                                        format!("Payé / Dû ({n} mois)")
+                                    }
+                                }}
+                            </p>
+                            <p class="mt-1 font-display text-lg font-bold text-[var(--brand)]">
+                                {move || {
+                                    let (recv, exp, _, _) = filtered_money_stats.get();
+                                    format!("{:.0} € / {:.0} €", recv, exp)
+                                }}
+                            </p>
+                        </div>
+                        <div class="rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-4 py-3">
+                            <p class="text-xs font-medium text-[var(--muted)]">
+                                {move || {
+                                    if period_filter.get().is_empty() {
+                                        "Dette restante(inclut années précédentes)".to_string()
+                                    } else {
+                                        "Dette à date (inclut années précédentes)".to_string()
+                                    }
+                                }}
+                            </p>
+                            <p class="mt-1 font-display text-lg font-bold text-[var(--brand-red)]">
+                                {move || {
+                                    let (_, _, debt, _) = filtered_money_stats.get();
+                                    format!("{} €", format_stored_money(debt, is_intuitive_sign(&debt_sign.get())))
+                                }}
+                            </p>
+                        </div>
+                        <div class="rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-4 py-3">
+                            <p class="text-xs font-medium text-[var(--muted)]">"Surplus"</p>
+                            <p class="mt-1 font-display text-lg font-bold text-[var(--brand)]">
+                                {move || {
+                                    let (_, _, _, surplus) = filtered_money_stats.get();
+                                    format!("{:.2} €", surplus)
+                                }}
+                            </p>
+                        </div>
+                    </div>
+
                     <div class="flex flex-wrap items-end gap-4">
                         <Select
                             label="Mois actuel"
@@ -985,76 +1060,6 @@ pub fn CotisationsPage() -> impl IntoView {
                     </div>
                 </div>
             </Show>
-
-            <div class="flex shrink-0 flex-wrap items-center justify-between gap-3">
-                <p class="text-sm text-[var(--muted)]">
-                    {move || format!("{} membre(s)", filtered_total.get())}
-                </p>
-                <div class="flex flex-wrap items-center gap-2">
-                    <Show when=move || can_write.get() && !selected.get().is_empty()>
-                        <Button
-                            variant=ButtonVariant::Danger
-                            on_click=Callback::new(move |_| {
-                                batch_delete_confirm.set(true);
-                            })
-                        >
-                            {move || format!("Supprimer ({})", selected.get().len())}
-                        </Button>
-                    </Show>
-                    <Show when=move || view_mode.get() == "grid">
-                        <TableFullscreenToggle />
-                    </Show>
-                </div>
-            </div>
-
-            <div class="grid shrink-0 gap-3 sm:grid-cols-3">
-                <div class="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
-                    <p class="text-xs font-medium text-[var(--muted)]">
-                        {move || {
-                            let n = period_filter.get().len();
-                            if n == 0 {
-                                "Payé / Dû (année)".to_string()
-                            } else if n == 1 {
-                                "Payé / Dû (mois)".to_string()
-                            } else {
-                                format!("Payé / Dû ({n} mois)")
-                            }
-                        }}
-                    </p>
-                    <p class="mt-1 font-display text-lg font-bold text-[var(--brand)]">
-                        {move || {
-                            let (recv, exp, _, _) = filtered_money_stats.get();
-                            format!("{:.0} € / {:.0} €", recv, exp)
-                        }}
-                    </p>
-                </div>
-                <div class="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
-                    <p class="text-xs font-medium text-[var(--muted)]">
-                        {move || {
-                            if period_filter.get().is_empty() {
-                                "Dette restante(inclut années précédentes)".to_string()
-                            } else {
-                                "Dette à date (inclut années précédentes)".to_string()
-                            }
-                        }}
-                    </p>
-                    <p class="mt-1 font-display text-lg font-bold text-[var(--brand-red)]">
-                        {move || {
-                            let (_, _, debt, _) = filtered_money_stats.get();
-                            format!("{} €", format_stored_money(debt, is_intuitive_sign(&debt_sign.get())))
-                        }}
-                    </p>
-                </div>
-                <div class="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
-                    <p class="text-xs font-medium text-[var(--muted)]">"Surplus"</p>
-                    <p class="mt-1 font-display text-lg font-bold text-[var(--brand)]">
-                        {move || {
-                            let (_, _, _, surplus) = filtered_money_stats.get();
-                            format!("{:.2} €", surplus)
-                        }}
-                    </p>
-                </div>
-            </div>
 
             <Show when=move || error.get().is_some()>
                 <p class="shrink-0 text-[var(--brand-red)]">{move || error.get().unwrap_or_default()}</p>

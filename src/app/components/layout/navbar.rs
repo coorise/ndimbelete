@@ -8,7 +8,7 @@ use crate::app::components::collab::CollabNavControls;
 use crate::app::components::ui::{Button, ButtonVariant, Switch};
 use crate::app::hooks::use_auth;
 use crate::app::i18n::{use_i18n, LanguageSwitcher};
-use crate::app::lib::{use_theme, ColorMode};
+use crate::app::lib::{can_see_nav, use_theme, ColorMode};
 
 struct PageLink {
     href: &'static str,
@@ -66,8 +66,14 @@ pub fn Navbar(
 
     let suggestions = Memo::new(move |_| {
         let q = query.get().trim().to_lowercase();
+        let perms = auth
+            .session
+            .get()
+            .map(|s| s.permissions)
+            .unwrap_or_default();
         PAGE_LINKS
             .iter()
+            .filter(|link| can_see_nav(&perms, link.href))
             .filter_map(|link| {
                 let label = i18n.t(link.label_key);
                 if q.is_empty() || label.to_lowercase().contains(&q) || link.href.contains(&q) {
@@ -131,11 +137,11 @@ pub fn Navbar(
     });
 
     view! {
-        <header class="sticky top-0 z-40 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-elevated)_88%,transparent)] backdrop-blur-md">
-            <div class="flex items-center gap-3 px-3 py-3 sm:px-5">
+        <header class="sticky top-0 z-40 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-elevated)_92%,transparent)] backdrop-blur-md">
+            <div class="flex min-w-0 items-center gap-1.5 px-2.5 py-2 sm:gap-2.5 sm:px-4 sm:py-2.5">
                 <button
                     type="button"
-                    class="tap-target rounded-xl border border-[var(--border)] px-3 text-lg lg:hidden"
+                    class="tap-target shrink-0 rounded-xl border border-[var(--border)] px-2.5 text-lg lg:hidden"
                     aria-label=move || i18n.t("nav.open_menu")
                     on:click=move |_| {
                         if let Some(cb) = on_toggle_nav {
@@ -148,7 +154,7 @@ pub fn Navbar(
 
                 <button
                     type="button"
-                    class="tap-target hidden items-center justify-center rounded-xl border border-[var(--border)] px-2.5 text-base lg:inline-flex"
+                    class="tap-target hidden shrink-0 items-center justify-center rounded-xl border border-[var(--border)] px-2.5 text-base lg:inline-flex"
                     aria-label=move || i18n.t("nav.collapse_sidebar")
                     title=move || i18n.t("nav.collapse_sidebar")
                     on:click=move |_| {
@@ -164,7 +170,7 @@ pub fn Navbar(
                     </span>
                 </button>
 
-                <div class="relative ml-1 hidden min-w-0 flex-1 sm:block md:max-w-md" id="nav-search-wrap">
+                <div class="relative ml-1 hidden min-w-0 flex-1 xl:block xl:max-w-xs" id="nav-search-wrap">
                     <label class="sr-only" for="nav-page-search">
                         {move || i18n.t("nav.search_placeholder")}
                     </label>
@@ -223,37 +229,43 @@ pub fn Navbar(
                     </Show>
                 </div>
 
-                <div class="ml-auto flex items-center gap-2 sm:gap-3">
+                <div class="ml-auto flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
                     <CollabNavControls />
-                    <LanguageSwitcher />
+                    <div class="hidden sm:block">
+                        <LanguageSwitcher />
+                    </div>
 
                     <button
                         type="button"
-                        class="tap-target rounded-xl border border-[var(--border)] px-3 py-2 text-sm font-semibold hover:bg-[color-mix(in_srgb,var(--brand-yellow)_22%,transparent)]"
+                        class="tap-target shrink-0 rounded-xl border border-[var(--border)] px-2.5 py-2 text-sm font-semibold hover:bg-[color-mix(in_srgb,var(--brand-yellow)_22%,transparent)]"
+                        title=move || i18n.t("help.button")
                         on:click=move |_| help_open.set(true)
                     >
-                        {move || i18n.t("help.button")}
+                        <span class="md:hidden">"?"</span>
+                        <span class="hidden md:inline">{move || i18n.t("help.button")}</span>
                     </button>
 
-                    <Switch
-                        checked=Signal::derive(move || theme.mode.get() == ColorMode::Dark)
-                        label=""
-                        on_change=Callback::new(move |_| {
-                            theme.mode.update(|m| *m = m.toggle());
-                        })
-                    />
-                    <span class="hidden text-sm text-[var(--muted)] sm:inline">
-                        {move || i18n.t("nav.theme")}
-                    </span>
+                    <div class="hidden sm:flex sm:items-center sm:gap-1.5">
+                        <Switch
+                            checked=Signal::derive(move || theme.mode.get() == ColorMode::Dark)
+                            label=""
+                            on_change=Callback::new(move |_| {
+                                theme.mode.update(|m| *m = m.toggle());
+                            })
+                        />
+                        <span class="hidden text-sm text-[var(--muted)] xl:inline">
+                            {move || i18n.t("nav.theme")}
+                        </span>
+                    </div>
 
                     <button
                         type="button"
-                        class="hidden text-right sm:block"
+                        class="hidden max-w-[11rem] truncate text-right md:block"
                         on:click=move |_| {
                             navigate_profile("/app/profile", Default::default());
                         }
                     >
-                        <div class="text-sm font-semibold hover:text-[var(--brand)]">
+                        <div class="truncate text-sm font-semibold hover:text-[var(--brand)]">
                             {move || {
                                 auth.session
                                     .get()
@@ -261,7 +273,7 @@ pub fn Navbar(
                                     .unwrap_or_else(|| "—".into())
                             }}
                         </div>
-                        <div class="text-xs text-[var(--muted)]">
+                        <div class="truncate text-xs text-[var(--muted)]">
                             {move || {
                                 auth.session
                                     .get()
@@ -278,7 +290,8 @@ pub fn Navbar(
                             navigate_logout("/login", Default::default());
                         })
                     >
-                        {move || i18n.t("nav.logout")}
+                        <span class="sm:hidden" title=move || i18n.t("nav.logout")>"⎋"</span>
+                        <span class="hidden sm:inline">{move || i18n.t("nav.logout")}</span>
                     </Button>
                 </div>
             </div>

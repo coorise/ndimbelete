@@ -9,7 +9,44 @@ use crate::models::{
     SetupAdminInput, Staff, UpdateMyProfileInput,
 };
 use crate::services::auth_service;
-use crate::state::AppState;
+use crate::state::{AppState, MEMBER_SESSION_PREFIX};
+
+fn member_permissions() -> Vec<String> {
+    vec![
+        "analytics:read".into(),
+        "planning:read".into(),
+        "cotisations:read".into(),
+        "collab:pull".into(),
+    ]
+}
+
+fn load_member_session(
+    conn: &rusqlite::Connection,
+    member_id: &str,
+) -> Result<SessionInfo, String> {
+    let m = crate::db::get_member_by_id(conn, member_id)?;
+    let full_name = crate::models::compose_full_name(&m.last_name, &m.first_name);
+    let staff = Staff {
+        id: m.id.clone(),
+        username: m.card_number.clone(),
+        full_name,
+        first_name: m.first_name,
+        last_name: m.last_name,
+        phone: m.phone,
+        role_id: m.member_role_id.unwrap_or_default(),
+        role_name: Some("Membre".into()),
+        is_active: true,
+        created_at: m.created_at,
+        has_recovery_hints: false,
+        is_founder: false,
+    };
+    Ok(SessionInfo {
+        staff,
+        permissions: member_permissions(),
+        account_type: "member".into(),
+        member_id: Some(m.id),
+    })
+}
 
 fn now_iso() -> String {
     chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
@@ -109,6 +146,8 @@ pub fn setup_admin(
     Ok(SessionInfo {
         staff,
         permissions,
+        account_type: "staff".into(),
+        member_id: None,
     })
 }
 
@@ -176,31 +215,68 @@ fn load_staff(conn: &rusqlite::Connection, staff_id: &str) -> Result<(Staff, Vec
 #[tauri::command]
 pub fn login(state: State<'_, AppState>, input: LoginInput) -> Result<SessionInfo, String> {
     let conn = state.db.lock();
+    let ident = input.username.trim();
 
-    let (id, hash, is_active): (String, String, i64) = conn
-        .query_row(
-            "SELECT id, password_hash, is_active FROM staff WHERE username = ?1",
-            [&input.username],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .map_err(|_| "Identifiant ou mot de passe incorrect".to_string())?;
+    // 1. Try staff account first.
+    let staff_row: Result<(String, String, i64), _> = conn.query_row(
+        "SELECT id, password_hash, is_active FROM staff WHERE username = ?1",
+        [ident],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    );
 
-    if is_active == 0 {
-        return Err("Ce compte est désactivé".into());
+    if let Ok((id, hash, is_active)) = staff_row {
+        if is_active == 0 {
+            return Err("Ce compte est désactivé".into());
+        }
+        if !auth_service::verify_password(&input.password, &hash)? {
+            return Err("Identifiant ou mot de passe incorrect".into());
+        }
+        let (staff, permissions) = load_staff(&conn, &id)?;
+        drop(conn);
+        state.set_session(Some(id));
+        return Ok(SessionInfo {
+            staff,
+            permissions,
+            account_type: "staff".into(),
+            member_id: None,
+        });
     }
+
+    // 2. Fallback to member account (login by card number or email).
+    let member_row: Result<(String, String, Option<String>), _> = conn.query_row(
+        "SELECT id, card_number, password_hash
+         FROM members
+         WHERE LOWER(TRIM(card_number)) = LOWER(TRIM(?1))
+            OR (TRIM(COALESCE(email, '')) != '' AND LOWER(TRIM(email)) = LOWER(TRIM(?1)))
+         LIMIT 1",
+        [ident],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    );
+
+    let (mid, card, hash_opt) =
+        member_row.map_err(|_| "Identifiant ou mot de passe incorrect".to_string())?;
+
+    let hash = match hash_opt.filter(|h| !h.trim().is_empty()) {
+        Some(h) => h,
+        None => {
+            let def_pw = auth_service::default_member_password(&card);
+            let h = auth_service::hash_password_fast(&def_pw)?;
+            let _ = conn.execute(
+                "UPDATE members SET password_hash = ?1 WHERE id = ?2",
+                params![h, mid],
+            );
+            h
+        }
+    };
 
     if !auth_service::verify_password(&input.password, &hash)? {
         return Err("Identifiant ou mot de passe incorrect".into());
     }
 
-    let (staff, permissions) = load_staff(&conn, &id)?;
+    let session = load_member_session(&conn, &mid)?;
     drop(conn);
-    state.set_session(Some(id));
-
-    Ok(SessionInfo {
-        staff,
-        permissions,
-    })
+    state.set_session(Some(format!("{MEMBER_SESSION_PREFIX}{mid}")));
+    Ok(session)
 }
 
 #[tauri::command]
@@ -212,14 +288,19 @@ pub fn logout(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 pub fn get_current_session(state: State<'_, AppState>) -> Result<Option<SessionInfo>, String> {
     let session = state.session_staff_id.lock().clone();
-    let Some(id) = session else {
+    let Some(raw) = session else {
         return Ok(None);
     };
     let conn = state.db.lock();
-    let (staff, permissions) = load_staff(&conn, &id)?;
+    if let Some(mid) = raw.strip_prefix(MEMBER_SESSION_PREFIX) {
+        return Ok(Some(load_member_session(&conn, mid)?));
+    }
+    let (staff, permissions) = load_staff(&conn, &raw)?;
     Ok(Some(SessionInfo {
         staff,
         permissions,
+        account_type: "staff".into(),
+        member_id: None,
     }))
 }
 
@@ -228,17 +309,40 @@ pub fn change_password(
     state: State<'_, AppState>,
     input: ChangePasswordInput,
 ) -> Result<(), String> {
-    let staff_id = state
+    let raw = state
         .session_staff_id
         .lock()
         .clone()
         .ok_or_else(|| "Non connecté".to_string())?;
 
     let conn = state.db.lock();
+    if let Some(mid) = raw.strip_prefix(MEMBER_SESSION_PREFIX) {
+        let hash: String = conn
+            .query_row(
+                "SELECT COALESCE(password_hash, '') FROM members WHERE id = ?1",
+                [mid],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !auth_service::verify_password(&input.current_password, &hash)? {
+            return Err("Mot de passe actuel incorrect".into());
+        }
+        if input.new_password.len() < 6 {
+            return Err("Le nouveau mot de passe doit faire au moins 6 caractères".into());
+        }
+        let new_hash = auth_service::hash_password(&input.new_password)?;
+        conn.execute(
+            "UPDATE members SET password_hash = ?1, updated_at = ?2 WHERE id = ?3",
+            params![new_hash, now_iso(), mid],
+        )
+        .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
     let hash: String = conn
         .query_row(
             "SELECT password_hash FROM staff WHERE id = ?1",
-            [&staff_id],
+            [&raw],
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
@@ -254,7 +358,7 @@ pub fn change_password(
     let new_hash = auth_service::hash_password(&input.new_password)?;
     conn.execute(
         "UPDATE staff SET password_hash = ?1 WHERE id = ?2",
-        params![new_hash, staff_id],
+        params![new_hash, raw],
     )
     .map_err(|e| e.to_string())?;
 
@@ -336,13 +440,13 @@ pub fn reset_password_with_hints(
     Ok(())
 }
 
-/// Update the logged-in user's profile (name, phone, optional recovery hints).
+/// Update the logged-in user's profile (staff or member).
 #[tauri::command]
 pub fn update_my_profile(
     state: State<'_, AppState>,
     input: UpdateMyProfileInput,
 ) -> Result<Staff, String> {
-    let staff_id = state
+    let raw = state
         .session_staff_id
         .lock()
         .clone()
@@ -355,13 +459,44 @@ pub fn update_my_profile(
         return Err("Nom et prénom obligatoires".into());
     }
 
-    let phone = input
-        .phone
-        .as_ref()
-        .map(|p| p.trim().to_string())
-        .filter(|p| !p.is_empty());
+    let opt_trim = |v: &Option<String>| {
+        v.as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let phone = opt_trim(&input.phone);
 
     let conn = state.db.lock();
+    if let Some(mid) = raw.strip_prefix(MEMBER_SESSION_PREFIX) {
+        let email = opt_trim(&input.email);
+        let address = opt_trim(&input.address);
+        let complement = opt_trim(&input.address_complement);
+        let postal_code = opt_trim(&input.postal_code);
+        let city = opt_trim(&input.city);
+        conn.execute(
+            "UPDATE members
+             SET first_name = ?1, last_name = ?2, phone = ?3, email = ?4,
+                 address = ?5, address_complement = ?6, postal_code = ?7, city = ?8,
+                 updated_at = ?9
+             WHERE id = ?10",
+            params![
+                first_name,
+                last_name,
+                phone,
+                email,
+                address,
+                complement,
+                postal_code,
+                city,
+                now_iso(),
+                mid
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        return Ok(load_member_session(&conn, mid)?.staff);
+    }
+
+    let staff_id = raw;
     conn.execute(
         "UPDATE staff SET full_name = ?1, first_name = ?2, last_name = ?3, phone = ?4 WHERE id = ?5",
         params![full_name, first_name, last_name, phone, staff_id],

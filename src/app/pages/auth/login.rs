@@ -66,6 +66,9 @@ pub fn LoginPage() -> impl IntoView {
                         <p class="mt-2 text-[var(--muted)]">
                             {move || i18n.t("login.subtitle")}
                         </p>
+                        <p class="mt-1 text-xs text-[var(--muted)]">
+                            "Membres : utilisez votre N° de carte (mot de passe par défaut : [N°Carte]0000)."
+                        </p>
 
                         <form
                             class="mt-8 flex flex-col gap-4"
