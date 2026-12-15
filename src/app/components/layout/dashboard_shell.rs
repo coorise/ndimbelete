@@ -105,11 +105,13 @@ pub fn DashboardShell() -> impl IntoView {
             if let Ok(v) = api::get_app_version_info().await {
                 version_label.set(format!("v{} · {}", v.version, v.channel));
             }
-            match api::check_for_update().await {
-                Ok(u) if u.available => {
-                    update_open.set(true);
+            if !api::is_web_mode() {
+                match api::check_for_update().await {
+                    Ok(u) if u.available => {
+                        update_open.set(true);
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         });
     });
