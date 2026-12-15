@@ -225,21 +225,19 @@ pub fn login(state: State<'_, AppState>, input: LoginInput) -> Result<SessionInf
     );
 
     if let Ok((id, hash, is_active)) = staff_row {
-        if is_active == 0 {
-            return Err("Ce compte est désactivé".into());
+        if is_active != 0 && auth_service::verify_password(&input.password, &hash).unwrap_or(false) {
+            let (staff, permissions) = load_staff(&conn, &id)?;
+            drop(conn);
+            state.set_session(Some(id));
+            return Ok(SessionInfo {
+                staff,
+                permissions,
+                account_type: "staff".into(),
+                member_id: None,
+            });
         }
-        if !auth_service::verify_password(&input.password, &hash)? {
-            return Err("Identifiant ou mot de passe incorrect".into());
-        }
-        let (staff, permissions) = load_staff(&conn, &id)?;
-        drop(conn);
-        state.set_session(Some(id));
-        return Ok(SessionInfo {
-            staff,
-            permissions,
-            account_type: "staff".into(),
-            member_id: None,
-        });
+        // If password didn't match staff (e.g. a staff member logging in with their member card password),
+        // fall through to check the `members` table before failing.
     }
 
     // 2. Fallback to member account (login by card number or email).

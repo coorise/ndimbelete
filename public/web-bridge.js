@@ -517,14 +517,11 @@
           [ident]
         );
         if (staffRow) {
-          if (Number(staffRow.is_active) === 0) {
-            throw new Error("Ce compte est désactivé");
+          if (Number(staffRow.is_active) !== 0 && verifyPassword(password, staffRow.password_hash)) {
+            setSessionRaw(staffRow.id);
+            return loadStaffSession(db, staffRow.id);
           }
-          if (!verifyPassword(password, staffRow.password_hash)) {
-            throw new Error("Identifiant ou mot de passe incorrect");
-          }
-          setSessionRaw(staffRow.id);
-          return loadStaffSession(db, staffRow.id);
+          // Fall through to members table when username also exists as a member card number
         }
         const mRow = queryOne(
           db,
