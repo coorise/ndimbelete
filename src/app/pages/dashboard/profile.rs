@@ -24,8 +24,14 @@ pub fn ProfilePage() -> impl IntoView {
     let last_name = RwSignal::new(String::new());
     let first_name = RwSignal::new(String::new());
     let phone = RwSignal::new(String::new());
+    let email = RwSignal::new(String::new());
+    let address = RwSignal::new(String::new());
+    let address_complement = RwSignal::new(String::new());
+    let postal_code = RwSignal::new(String::new());
+    let city = RwSignal::new(String::new());
     let recovery_school = RwSignal::new(String::new());
     let recovery_color = RwSignal::new(String::new());
+    let is_member = auth.is_member();
     let error = RwSignal::new(Option::<String>::None);
     let success = RwSignal::new(false);
     let busy = RwSignal::new(false);
@@ -51,6 +57,17 @@ pub fn ProfilePage() -> impl IntoView {
             last_name.set(last);
             phone.set(session.staff.phone.clone().unwrap_or_default());
             has_hints.set(session.staff.has_recovery_hints);
+            if let Some(mid) = session.member_id.clone() {
+                spawn_local(async move {
+                    if let Ok(m) = api::get_member(&mid).await {
+                        email.set(m.email.unwrap_or_default());
+                        address.set(m.address.unwrap_or_default());
+                        address_complement.set(m.address_complement.unwrap_or_default());
+                        postal_code.set(m.postal_code.unwrap_or_default());
+                        city.set(m.city.unwrap_or_default());
+                    }
+                });
+            }
         }
     });
 
@@ -78,13 +95,20 @@ pub fn ProfilePage() -> impl IntoView {
                     let phone_v = phone.get_untracked().trim().to_string();
                     let school = recovery_school.get_untracked();
                     let color = recovery_color.get_untracked();
+                    let email_v = email.get_untracked().trim().to_string();
+                    let addr_v = address.get_untracked().trim().to_string();
+                    let comp_v = address_complement.get_untracked().trim().to_string();
+                    let cp_v = postal_code.get_untracked().trim().to_string();
+                    let city_v = city.get_untracked().trim().to_string();
+                    let member_mode = is_member.get_untracked();
 
                     busy.set(true);
                     spawn_local(async move {
+                        let opt = |s: String| if s.is_empty() { None } else { Some(s) };
                         match api::update_my_profile(UpdateMyProfileInput {
                             first_name: first,
                             last_name: last,
-                            phone: if phone_v.is_empty() { None } else { Some(phone_v) },
+                            phone: opt(phone_v),
                             recovery_school: if school.trim().is_empty() {
                                 None
                             } else {
@@ -95,6 +119,11 @@ pub fn ProfilePage() -> impl IntoView {
                             } else {
                                 Some(color)
                             },
+                            email: if member_mode { opt(email_v) } else { None },
+                            address: if member_mode { opt(addr_v) } else { None },
+                            address_complement: if member_mode { opt(comp_v) } else { None },
+                            postal_code: if member_mode { opt(cp_v) } else { None },
+                            city: if member_mode { opt(city_v) } else { None },
                         })
                         .await
                         {
@@ -133,6 +162,37 @@ pub fn ProfilePage() -> impl IntoView {
                     on_input=Callback::new(move |v| phone.set(v))
                 />
 
+                <Show when=move || is_member.get()>
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <Input
+                            label="Email"
+                            value=email.into()
+                            on_input=Callback::new(move |v| email.set(v))
+                        />
+                        <Input
+                            label="Adresse"
+                            value=address.into()
+                            on_input=Callback::new(move |v| address.set(v))
+                        />
+                        <Input
+                            label="Complément d'adresse"
+                            value=address_complement.into()
+                            on_input=Callback::new(move |v| address_complement.set(v))
+                        />
+                        <Input
+                            label="Code postal"
+                            value=postal_code.into()
+                            on_input=Callback::new(move |v| postal_code.set(v))
+                        />
+                        <Input
+                            label="Ville"
+                            value=city.into()
+                            on_input=Callback::new(move |v| city.set(v))
+                        />
+                    </div>
+                </Show>
+
+                <Show when=move || !is_member.get()>
                 <div class="rounded-xl border border-[var(--border)] p-4">
                     <h2 class="font-semibold">{move || i18n.t("profile.recovery_title")}</h2>
                     <p class="mt-1 text-sm text-[var(--muted)]">
@@ -161,6 +221,7 @@ pub fn ProfilePage() -> impl IntoView {
                         />
                     </div>
                 </div>
+                </Show>
 
                 <Show when=move || error.get().is_some()>
                     <p
@@ -207,8 +268,11 @@ pub fn ProfilePage() -> impl IntoView {
                             pw_error.set(Some("Le mot de passe actuel est obligatoire.".into()));
                             return;
                         }
-                        if new_pw.len() < 8 {
-                            pw_error.set(Some(i18n.t_static("login.password_short")));
+                        let min_len = if is_member.get_untracked() { 6 } else { 8 };
+                        if new_pw.len() < min_len {
+                            pw_error.set(Some(format!(
+                                "Le nouveau mot de passe doit faire au moins {min_len} caractères."
+                            )));
                             return;
                         }
                         if new_pw != confirm {

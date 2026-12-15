@@ -3,6 +3,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::app::components::ui::{Card, MultiSelect, SearchableSelect, SelectOption};
+use crate::app::hooks::use_auth;
 use crate::app::i18n::use_i18n;
 use crate::app::lib::{
     api, format_stored_money, is_intuitive_sign, DebtVsPaidPoint, Member, OverviewStats,
@@ -45,7 +46,10 @@ fn tip_from_mouse(ev: &web_sys::MouseEvent, title: String, body: String) -> Char
 #[component]
 pub fn OverviewPage() -> impl IntoView {
     let i18n = use_i18n();
-    let year = RwSignal::new(chrono::Local::now().year());
+    let auth = use_auth();
+    let current_year = chrono::Local::now().year();
+    let start_year = RwSignal::new(current_year);
+    let end_year = RwSignal::new(current_year);
     let member_id = RwSignal::new(String::new());
     let members = RwSignal::new(Vec::<Member>::new());
     let stats = RwSignal::new(Option::<OverviewStats>::None);
@@ -63,7 +67,8 @@ pub fn OverviewPage() -> impl IntoView {
     let planning = RwSignal::new(Vec::<PlanningPeriod>::new());
 
     let reload = move || {
-        let y = year.get_untracked();
+        let sy = start_year.get_untracked().clamp(2000, 2100);
+        let ey = end_year.get_untracked().clamp(sy, (sy + 20).min(2100));
         let mid = member_id.get_untracked();
         let mid_opt = if mid.is_empty() { None } else { Some(mid) };
         let sf = status_filter.get_untracked();
@@ -78,10 +83,11 @@ pub fn OverviewPage() -> impl IntoView {
         months.dedup();
         loading.set(true);
         spawn_local(async move {
-            let _ = api::ensure_year(y).await;
-            // Heal demissionnaire flags only — do not wipe Excel debt cells.
-            let _ = api::recalculate_all_members(y).await;
-            if let Ok(list) = api::list_planning(y).await {
+            for y in sy..=ey {
+                let _ = api::ensure_year(y).await;
+                let _ = api::recalculate_all_members(y).await;
+            }
+            if let Ok(list) = api::list_planning(ey).await {
                 planning.set(list);
             }
             if let Ok(s) = api::get_settings().await {
@@ -92,7 +98,7 @@ pub fn OverviewPage() -> impl IntoView {
             } else {
                 Some(months.as_slice())
             };
-            match api::get_overview_stats(y, mid_opt.as_deref(), sf_opt.as_deref(), pm).await {
+            match api::get_overview_stats(sy, Some(ey), mid_opt.as_deref(), sf_opt.as_deref(), pm).await {
                 Ok(s) => {
                     stats.set(Some(s));
                     error.set(None);
@@ -107,7 +113,8 @@ pub fn OverviewPage() -> impl IntoView {
     };
 
     Effect::new(move |_| {
-        let _ = year.get();
+        let _ = start_year.get();
+        let _ = end_year.get();
         let _ = member_id.get();
         let _ = status_filter.get();
         let _ = period_months.get();
@@ -118,7 +125,20 @@ pub fn OverviewPage() -> impl IntoView {
     });
 
     Effect::new(move |_| {
+        let session = auth.session.get();
         spawn_local(async move {
+            if let Some(ref s) = session {
+                if s.is_member() {
+                    if let Some(ref mid) = s.member_id {
+                        if let Ok(m) = api::get_member(mid).await {
+                            members.set(vec![m]);
+                            return;
+                        }
+                    }
+                    members.set(Vec::new());
+                    return;
+                }
+            }
             if let Ok(list) = api::list_members().await {
                 members.set(list);
             }
@@ -160,8 +180,16 @@ pub fn OverviewPage() -> impl IntoView {
                     <h1 class="font-display text-3xl font-semibold">{move || i18n.t("overview.title")}</h1>
                     <p class="text-[var(--muted)]">
                         {move || {
+                            let sy = start_year.get();
+                            let ey = end_year.get();
                             let n = period_months.get().len();
-                            if n == 0 {
+                            if sy < ey {
+                                if n == 0 {
+                                    format!("Indicateurs de cotisation de {sy} à {ey}.")
+                                } else {
+                                    format!("Indicateurs de cotisation de {sy} à {ey} ({n} mois sélectionnés).")
+                                }
+                            } else if n == 0 {
                                 "Indicateurs de cotisation pour l'année sélectionnée.".to_string()
                             } else if n == 1 {
                                 "Indicateurs de cotisation pour le mois de planning sélectionné.".to_string()
@@ -173,15 +201,37 @@ pub fn OverviewPage() -> impl IntoView {
                 </div>
                 <div class="flex flex-row flex-wrap items-end gap-3">
                     <label class="flex flex-col gap-1 text-sm font-medium">
-                        "Année"
+                        "Année début"
                         <input
                             class="tap-target w-28 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2"
                             type="number"
-                            prop:value=move || year.get()
+                            prop:value=move || start_year.get()
                             on:change=move |ev| {
                                 if let Ok(y) = event_target_value(&ev).parse::<i32>() {
+                                    let clamped = y.clamp(2000, 2100);
                                     period_months.set(Vec::new());
-                                    year.set(y);
+                                    start_year.set(clamped);
+                                    if end_year.get_untracked() < clamped {
+                                        end_year.set(clamped);
+                                    }
+                                }
+                            }
+                        />
+                    </label>
+                    <label class="flex flex-col gap-1 text-sm font-medium">
+                        "Année fin"
+                        <input
+                            class="tap-target w-28 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2"
+                            type="number"
+                            prop:value=move || end_year.get()
+                            on:change=move |ev| {
+                                if let Ok(y) = event_target_value(&ev).parse::<i32>() {
+                                    let clamped = y.clamp(2000, 2100);
+                                    period_months.set(Vec::new());
+                                    end_year.set(clamped);
+                                    if start_year.get_untracked() > clamped {
+                                        start_year.set(clamped);
+                                    }
                                 }
                             }
                         />

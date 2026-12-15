@@ -152,6 +152,9 @@ pub struct CreateMemberInput {
     pub member_role_id: Option<String>,
     #[serde(default)]
     pub payment_method: Option<String>,
+    /// Optional password; defaults to `[CarteID]0000` when omitted or empty.
+    #[serde(default)]
+    pub password: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,4 +178,7 @@ pub struct UpdateMemberInput {
     pub member_role_id: Option<String>,
     #[serde(default)]
     pub payment_method: Option<String>,
+    /// Optional password; only updated when provided and non-empty.
+    #[serde(default)]
+    pub password: Option<String>,
 }

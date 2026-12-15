@@ -1,5 +1,5 @@
 use leptos::prelude::*;
-use leptos_router::components::Outlet;
+use leptos_router::components::{Outlet, A};
 use leptos_router::hooks::{use_location, use_navigate};
 use wasm_bindgen::JsCast;
 
@@ -9,7 +9,15 @@ use crate::app::components::ui::TableFullscreenCloseButton;
 use crate::app::components::updates::UpdateCheckModal;
 use crate::app::hooks::{provide_table_fullscreen, use_auth, use_table_fullscreen};
 use crate::app::i18n::use_i18n;
-use crate::app::lib::{api, apply_font_scale, apply_theme_color, cn};
+use crate::app::lib::{api, apply_font_scale, apply_theme_color, can_see_nav, cn};
+
+const MOBILE_NAV: &[(&str, &str, &str)] = &[
+    ("/app", "O", "Accueil"),
+    ("/app/planning", "L", "Planning"),
+    ("/app/cotisations", "C", "Cotis."),
+    ("/app/profile", "U", "Profil"),
+    ("/app/collaboration", "G", "Sync"),
+];
 
 const SIDEBAR_KEY: &str = "ndimbelente.sidebarCollapsed";
 
@@ -169,12 +177,53 @@ pub fn DashboardShell() -> impl IntoView {
                             if fs.active.get() {
                                 "p-3 sm:p-4"
                             } else {
-                                "p-4 sm:p-6"
+                                "p-3 pb-20 sm:p-5 sm:pb-20 lg:p-6 lg:pb-6"
                             },
                         ])
                     }>
                         <Outlet />
                     </main>
+                    <Show when=move || !fs.active.get()>
+                        <nav
+                            class="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-[var(--border)] bg-[color-mix(in_srgb,var(--bg-elevated)_95%,transparent)] px-1 py-1.5 backdrop-blur-md lg:hidden"
+                            aria-label="Navigation mobile"
+                        >
+                            {move || {
+                                let perms = auth
+                                    .session
+                                    .get()
+                                    .map(|s| s.permissions)
+                                    .unwrap_or_default();
+                                let path = location.pathname.get();
+                                MOBILE_NAV
+                                    .iter()
+                                    .copied()
+                                    .filter(|(href, _, _)| can_see_nav(&perms, href))
+                                    .map(|(href, badge, short_label)| {
+                                        let active = if href == "/app" {
+                                            path == "/app" || path == "/app/"
+                                        } else {
+                                            path.starts_with(href)
+                                        };
+                                        let cls = cn(&[
+                                            "flex min-w-[3.5rem] flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[11px] font-semibold transition",
+                                            if active {
+                                                "bg-[var(--brand)] text-white"
+                                            } else {
+                                                "text-[var(--muted)] hover:text-[var(--fg)]"
+                                            },
+                                        ]);
+                                        view! {
+                                            <A href=href attr:class=cls>
+                                                <span class="text-xs font-bold">{badge}</span>
+                                                <span>{short_label}</span>
+                                            </A>
+                                        }
+                                    })
+                                    .collect_view()
+                            }}
+                        </nav>
+                    </Show>
                 </div>
                 <TableFullscreenCloseButton />
             </div>

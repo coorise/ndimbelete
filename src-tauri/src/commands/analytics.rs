@@ -31,6 +31,8 @@ pub struct DebtVsPaidPoint {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OverviewStats {
     pub year: i32,
+    #[serde(default)]
+    pub end_year: i32,
     pub member_count: i64,
     pub active_count: i64,
     pub demissionnaire_count: i64,
@@ -123,6 +125,7 @@ fn balance_as_of_cells(period_cells: &[(i32, f64, f64)], as_of: i32, prior: f64,
 pub fn get_overview_stats(
     state: State<'_, AppState>,
     year: i32,
+    end_year: Option<i32>,
     member_id: Option<String>,
     status_filter: Option<String>,
     period_months: Option<Vec<i32>>,
@@ -130,15 +133,11 @@ pub fn get_overview_stats(
 ) -> Result<OverviewStats, String> {
     let conn = state.db.lock();
 
-    let (year_id, monthly): (String, f64) = conn
-        .query_row(
-            "SELECT id, monthly_amount FROM contribution_years WHERE year = ?1",
-            [year],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(|_| format!("Année {year} introuvable"))?;
+    let raw_end = end_year.unwrap_or(year);
+    let start_y = year.min(raw_end);
+    let end_y = year.max(raw_end);
+    let multi_year = end_y > start_y;
 
-    let base = period_due_base(monthly);
     let cohort = status_filter
         .as_deref()
         .unwrap_or("")
@@ -154,65 +153,122 @@ pub fn get_overview_stats(
     let month_scope = !months.is_empty();
     let as_of = months.iter().copied().max();
 
-    let member_filter = member_id
+    // Enforce member-session privacy: a logged-in member can only query
+    // aggregate ("Tous les membres", i.e. None) or their own member_id.
+    let session_member_id = state.current_member_id();
+    let mut member_filter = member_id
         .as_ref()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    if let Some(ref self_mid) = session_member_id {
+        if let Some(ref requested) = member_filter {
+            if requested != self_mid {
+                member_filter = Some(self_mid.clone());
+            }
+        }
+    }
 
-    let mut periods_stmt = conn
-        .prepare(
-            "SELECT p.id, p.period_month, p.label
-             FROM contribution_periods p
-             WHERE p.year_id = ?1
-             ORDER BY p.period_month",
-        )
-        .map_err(|e| e.to_string())?;
-    let period_rows: Vec<(String, i32, String)> = periods_stmt
-        .query_map([&year_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
-    let n_periods = period_rows.len().max(1) as i64;
-    let year_dues_one = base * n_periods as f64;
-    let scope_period_count = if month_scope {
-        months.len().max(1) as i64
-    } else {
-        n_periods
-    };
-
-    let mut snaps: Vec<MemberSnap> = Vec::new();
-    {
-        let mut stmt = conn
+    // Load all contribution_years in [start_y..=end_y] ordered chronologically.
+    let year_rows: Vec<(i32, String, f64)> = {
+        let mut st = conn
             .prepare(
-                "SELECT m.id, m.status,
-                        COALESCE(meta.prior_december_debt, 0),
-                        COALESCE(meta.total_paid, 0),
-                        COALESCE(meta.ristourne, 0)
-                 FROM members m
-                 LEFT JOIN member_year_meta meta
-                   ON meta.member_id = m.id AND meta.year_id = ?1
-                 ORDER BY m.last_name, m.first_name",
+                "SELECT year, id, monthly_amount
+                 FROM contribution_years
+                 WHERE year >= ?1 AND year <= ?2
+                 ORDER BY year ASC",
             )
             .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([&year_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, f64>(2)?,
-                    r.get::<_, f64>(3)?,
-                    r.get::<_, f64>(4)?,
-                ))
+        let rows = st
+            .query_map(rusqlite::params![start_y, end_y], |r| {
+                Ok((r.get::<_, i32>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)?))
             })
             .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
+    };
+
+    if year_rows.is_empty() {
+        return Err(format!("Année {start_y} introuvable"));
+    }
+
+    // Load periods for every year in the interval.
+    struct YearPeriods {
+        year: i32,
+        year_id: String,
+        base: f64,
+        periods: Vec<(String, i32, String)>,
+    }
+
+    let mut all_years: Vec<YearPeriods> = Vec::with_capacity(year_rows.len());
+    for (y, yid, monthly) in year_rows {
+        let mut periods_stmt = conn
+            .prepare(
+                "SELECT p.id, p.period_month, p.label
+                 FROM contribution_periods p
+                 WHERE p.year_id = ?1
+                 ORDER BY p.period_month",
+            )
+            .map_err(|e| e.to_string())?;
+        let periods: Vec<(String, i32, String)> = periods_stmt
+            .query_map([&yid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        all_years.push(YearPeriods {
+            year: y,
+            year_id: yid,
+            base: period_due_base(monthly),
+            periods,
+        });
+    }
+
+    // Load member list (filtered if member_filter is set).
+    let base_members: Vec<(String, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT id, status FROM members ORDER BY last_name, first_name")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
         for row in rows {
-            let (id, status, prior, year_paid, ristourne) = row.map_err(|e| e.to_string())?;
+            let (id, status) = row.map_err(|e| e.to_string())?;
             if let Some(ref mid) = member_filter {
                 if &id != mid {
                     continue;
                 }
             }
+            out.push((id, status));
+        }
+        out
+    };
+
+    let mut snaps: Vec<MemberSnap> = Vec::with_capacity(base_members.len());
+    for (id, status) in base_members {
+        let mut first_prior = 0.0_f64;
+        let mut sum_paid = 0.0_f64;
+        let mut sum_ristourne = 0.0_f64;
+        let mut sum_paid_periods = 0i64;
+        let mut sum_total_periods = 0i64;
+        let mut last_balance = 0.0_f64;
+
+        for (idx, yp) in all_years.iter().enumerate() {
+            let (prior, year_paid, ristourne): (f64, f64, f64) = conn
+                .query_row(
+                    "SELECT COALESCE(prior_december_debt, 0),
+                            COALESCE(total_paid, 0),
+                            COALESCE(ristourne, 0)
+                     FROM member_year_meta
+                     WHERE member_id = ?1 AND year_id = ?2",
+                    rusqlite::params![id, yp.year_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap_or((0.0, 0.0, 0.0));
+
+            if idx == 0 {
+                first_prior = prior;
+            }
+            sum_ristourne += ristourne;
 
             let period_cells: Vec<(i32, f64, f64)> = {
                 let mut st = conn
@@ -228,7 +284,7 @@ pub fn get_overview_stats(
                     )
                     .map_err(|e| e.to_string())?;
                 let rows = st
-                    .query_map(rusqlite::params![year_id, id], |r| {
+                    .query_map(rusqlite::params![yp.year_id, id], |r| {
                         Ok((r.get::<_, i32>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?))
                     })
                     .map_err(|e| e.to_string())?;
@@ -239,7 +295,10 @@ pub fn get_overview_stats(
                 out
             };
 
-            let (paid, paid_periods, total_periods, balance) = if month_scope {
+            let n_periods = yp.periods.len().max(1) as i64;
+            let year_dues_one = yp.base * n_periods as f64;
+
+            let (paid_y, paid_p, total_p, bal_y) = if month_scope {
                 let paid_amt: f64 = period_cells
                     .iter()
                     .filter(|(pm, _, _)| months.contains(pm))
@@ -271,17 +330,22 @@ pub fn get_overview_stats(
                 (year_paid, paid_periods, total_periods, bal)
             };
 
-            snaps.push(MemberSnap {
-                id,
-                status,
-                prior,
-                paid,
-                ristourne,
-                paid_periods,
-                total_periods,
-                balance,
-            });
+            sum_paid += paid_y;
+            sum_paid_periods += paid_p;
+            sum_total_periods += total_p;
+            last_balance = bal_y;
         }
+
+        snaps.push(MemberSnap {
+            id,
+            status,
+            prior: first_prior,
+            paid: sum_paid,
+            ristourne: sum_ristourne,
+            paid_periods: sum_paid_periods,
+            total_periods: sum_total_periods,
+            balance: last_balance,
+        });
     }
 
     let paid_year_count = snaps
@@ -315,31 +379,48 @@ pub fn get_overview_stats(
     let total_surplus: f64 = selected.iter().map(|s| (-s.balance).max(0.0)).sum();
     let prior_sum: f64 = selected.iter().map(|s| s.prior).sum();
 
-    // KPI "dû" = members × period base × scoped periods (never Excel running dues).
-    let total_due = base * scope_period_count as f64 * member_count as f64;
+    // KPI "dû" = sum across every year in interval of (members × period base × scoped periods).
+    let total_due: f64 = all_years
+        .iter()
+        .map(|yp| {
+            let scope_cnt = if month_scope {
+                months.len().max(1) as i64
+            } else {
+                yp.periods.len().max(1) as i64
+            };
+            yp.base * scope_cnt as f64 * member_count as f64
+        })
+        .sum();
 
-    let periods_for_chart: Vec<(String, i32, String)> = if month_scope {
-        period_rows
-            .iter()
-            .filter(|(_, month, _)| months.contains(month))
-            .cloned()
-            .collect()
-    } else {
-        period_rows.clone()
-    };
+    // Build flat chronological period series across all years in [start_y..=end_y].
+    let mut periods_for_chart: Vec<(String, i32, String, f64)> = Vec::new();
+    let mut periods_for_curve: Vec<(String, i32, String, f64)> = Vec::new();
 
-    let periods_for_curve: Vec<(String, i32, String)> = match as_of {
-        Some(m) => period_rows
-            .iter()
-            .filter(|(_, month, _)| *month <= m)
-            .cloned()
-            .collect(),
-        None => period_rows.clone(),
-    };
+    for (idx, yp) in all_years.iter().enumerate() {
+        let is_last_year = idx + 1 == all_years.len();
+        let short_yr = yp.year % 100;
+        for (pid, month, label) in &yp.periods {
+            let display_label = if multi_year {
+                format!("{label} {short_yr:02}")
+            } else {
+                label.clone()
+            };
+            if !month_scope || months.contains(month) {
+                periods_for_chart.push((pid.clone(), *month, display_label.clone(), yp.base));
+            }
+            let include_curve = match as_of {
+                Some(m) if is_last_year => *month <= m,
+                _ => true,
+            };
+            if include_curve {
+                periods_for_curve.push((pid.clone(), *month, display_label, yp.base));
+            }
+        }
+    }
 
-    let chart_points = |rows: &[(String, i32, String)]| -> Vec<PeriodSeriesPoint> {
+    let chart_points = |rows: &[(String, i32, String, f64)]| -> Vec<PeriodSeriesPoint> {
         rows.iter()
-            .map(|(pid, month, label)| {
+            .map(|(pid, month, label, base)| {
                 let mut paid_sum = 0.0_f64;
                 if !selected_ids.is_empty() {
                     if let Ok(mut st) = conn.prepare(
@@ -359,7 +440,7 @@ pub fn get_overview_stats(
                         }
                     }
                 }
-                let due_sum = selected_ids.len() as f64 * base;
+                let due_sum = selected_ids.len() as f64 * *base;
                 PeriodSeriesPoint {
                     period_month: *month,
                     label: label.clone(),
@@ -421,7 +502,8 @@ pub fn get_overview_stats(
     ];
 
     Ok(OverviewStats {
-        year,
+        year: start_y,
+        end_year: end_y,
         member_count,
         active_count,
         demissionnaire_count,
@@ -501,9 +583,15 @@ pub fn list_overview_members(
         .map_err(|e| e.to_string())?;
 
     let mut out = Vec::new();
+    let session_member_id = state.current_member_id();
     for row in rows {
         let (id, last_name, first_name, card_number, prior, total_paid, ristourne) =
             row.map_err(|e| e.to_string())?;
+        if let Some(ref self_mid) = session_member_id {
+            if &id != self_mid {
+                continue;
+            }
+        }
         let balance = prior + year_dues_one - total_paid - ristourne;
 
         let (paid_periods, total_periods): (i64, i64) = conn

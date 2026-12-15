@@ -74,6 +74,16 @@ pub struct UpdateMyProfileInput {
     pub phone: Option<String>,
     pub recovery_school: Option<String>,
     pub recovery_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address_complement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub postal_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub city: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,10 +100,24 @@ pub struct RecoveryStatus {
     pub has_hints: bool,
 }
 
+fn default_account_type() -> String {
+    "staff".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionInfo {
     pub staff: Staff,
     pub permissions: Vec<String>,
+    #[serde(default = "default_account_type")]
+    pub account_type: String,
+    #[serde(default)]
+    pub member_id: Option<String>,
+}
+
+impl SessionInfo {
+    pub fn is_member(&self) -> bool {
+        self.account_type == "member" || self.member_id.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -162,6 +186,8 @@ pub struct CreateMemberInput {
     pub member_role_id: Option<String>,
     #[serde(default)]
     pub payment_method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -185,6 +211,8 @@ pub struct UpdateMemberInput {
     pub member_role_id: Option<String>,
     #[serde(default)]
     pub payment_method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -478,6 +506,8 @@ pub struct DebtVsPaidPoint {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct OverviewStats {
     pub year: i32,
+    #[serde(default)]
+    pub end_year: i32,
     pub member_count: i64,
     pub active_count: i64,
     pub demissionnaire_count: i64,

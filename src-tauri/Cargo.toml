@@ -1,6 +1,6 @@
 [package]
 name = "ndimbelente"
-version = "0.1.17"
+version = "0.1.18"
 description = "Ndimbelente — association cotisation management (Tauri backend)"
 authors = ["Ndimbelente"]
 edition = "2021"

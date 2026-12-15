@@ -80,20 +80,35 @@ pub fn get_year_grid(state: State<'_, AppState>, year: i32) -> Result<YearGrid, 
 
     let periods = load_periods(&conn, &year_row.id)?;
 
+    let session_member_id = state.current_member_id();
     let mut members_stmt = conn
         .prepare(&format!(
             "SELECT {MEMBER_SELECT}
              FROM members m
              LEFT JOIN member_roles mr ON mr.id = m.member_role_id
-             ORDER BY m.last_name, m.first_name"
+             {}
+             ORDER BY m.last_name, m.first_name",
+            if session_member_id.is_some() {
+                "WHERE m.id = ?1"
+            } else {
+                ""
+            }
         ))
         .map_err(|e| e.to_string())?;
 
-    let members: Vec<Member> = members_stmt
-        .query_map([], map_member)
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+    let members: Vec<Member> = if let Some(ref mid) = session_member_id {
+        members_stmt
+            .query_map([mid], map_member)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
+    } else {
+        members_stmt
+            .query_map([], map_member)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
+    };
 
     let mut rows = Vec::new();
     for member in members {

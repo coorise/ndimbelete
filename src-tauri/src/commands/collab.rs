@@ -30,8 +30,13 @@ pub fn collab_probe(uri: String) -> Result<RemoteProbe, String> {
 #[tauri::command]
 pub fn collab_status(state: State<'_, AppState>) -> Result<CollabStatus, String> {
     let staff_id = state.session_staff_id.lock().clone();
+    let is_member = state.is_member_session();
     let conn = state.db.lock();
-    collab::status(&conn, staff_id.as_deref()).map_err(|e| e.to_string())
+    let mut st = collab::status(&conn, staff_id.as_deref()).map_err(|e| e.to_string())?;
+    if is_member {
+        st.can_push = false;
+    }
+    Ok(st)
 }
 
 /// Connect to remote. If remote already has data, pass `username` + `password` of a remote staff
@@ -128,30 +133,52 @@ fn login_on_conn(
 
     let (staff, permissions) = crate::commands::load_staff_session(conn, &id)?;
     state.set_session(Some(id));
-    Ok(SessionInfo { staff, permissions })
+    Ok(SessionInfo {
+        staff,
+        permissions,
+        account_type: "staff".into(),
+        member_id: None,
+    })
 }
 
 /// After pull/rollback replaces the local DB, keep the session when the same
-/// staff account still exists and is active in the new snapshot.
+/// staff or member account still exists in the new snapshot.
 fn rebind_session_after_db_replace(
     state: &State<'_, AppState>,
     conn: &rusqlite::Connection,
     previous_staff_id: Option<String>,
 ) -> Option<String> {
-    let Some(id) = previous_staff_id else {
+    let Some(raw) = previous_staff_id else {
         state.set_session(None);
         return None;
     };
+    if let Some(mid) = raw.strip_prefix(crate::state::MEMBER_SESSION_PREFIX) {
+        let exists: Result<String, _> = conn.query_row(
+            "SELECT id FROM members WHERE id = ?1",
+            [mid],
+            |r| r.get(0),
+        );
+        return match exists {
+            Ok(_) => {
+                state.set_session(Some(raw.clone()));
+                Some(raw)
+            }
+            Err(_) => {
+                state.set_session(None);
+                None
+            }
+        };
+    }
     let active: Result<i64, _> = conn.query_row(
         "SELECT is_active FROM staff WHERE id = ?1",
-        [&id],
+        [&raw],
         |r| r.get(0),
     );
     match active {
         Ok(1) => {
             // Re-persist so restart restores the same login.
-            state.set_session(Some(id.clone()));
-            Some(id)
+            state.set_session(Some(raw.clone()));
+            Some(raw)
         }
         _ => {
             state.set_session(None);
@@ -170,6 +197,9 @@ pub fn collab_push(
     state: State<'_, AppState>,
     message: Option<String>,
 ) -> Result<PushResult, String> {
+    if state.is_member_session() {
+        return Err("Les membres sont en lecture seule (réception uniquement).".into());
+    }
     let (author_name, author_staff_id) = {
         let staff_id = state.session_staff_id.lock().clone();
         let conn = state.db.lock();
@@ -198,7 +228,11 @@ pub fn collab_pull(state: State<'_, AppState>) -> Result<CollabStatus, String> {
     let mut conn = state.db.lock();
     collab::pull_head(&mut conn).map_err(|e| e.to_string())?;
     let staff_id = rebind_session_after_db_replace(&state, &conn, previous_staff);
-    collab::status(&conn, staff_id.as_deref()).map_err(|e| e.to_string())
+    let mut st = collab::status(&conn, staff_id.as_deref()).map_err(|e| e.to_string())?;
+    if state.is_member_session() {
+        st.can_push = false;
+    }
+    Ok(st)
 }
 
 #[tauri::command]

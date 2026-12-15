@@ -36,11 +36,15 @@ pub fn CollabNavControls() -> impl IntoView {
     });
 
     Effect::new(move |_| {
+        let _ = auth.session.get();
         spawn_local(async move {
             if let Ok(s) = api::collab_status().await {
                 status.set(Some(s));
             }
         });
+    });
+
+    Effect::new(move |_| {
         if let Some(w) = web_sys::window() {
             let cb = Closure::wrap(Box::new(move || {
                 spawn_local(async move {
@@ -156,7 +160,7 @@ pub fn CollabNavControls() -> impl IntoView {
                 </button>
             </Show>
 
-            <Show when=move || status.get().map(|s| !s.connected).unwrap_or(true)>
+            <Show when=move || status.get().map(|s| !s.connected).unwrap_or(false)>
                 <button
                     type="button"
                     class="tap-target rounded-xl border border-sky-500 bg-sky-600 px-2.5 py-2 text-sm font-semibold text-white hover:bg-sky-700"

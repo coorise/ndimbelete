@@ -151,6 +151,7 @@ struct BackupPathArg<'a> {
 #[serde(rename_all = "camelCase")]
 struct OverviewStatsArg<'a> {
     year: i32,
+    end_year: Option<i32>,
     member_id: Option<&'a str>,
     status_filter: Option<&'a str>,
     period_months: Option<&'a [i32]>,
@@ -347,6 +348,10 @@ pub async fn list_members() -> Result<Vec<Member>, String> {
     invoke("list_members", Empty {}).await
 }
 
+pub async fn get_member(id: &str) -> Result<Member, String> {
+    invoke("get_member", IdArg { id }).await
+}
+
 pub async fn create_member(input: CreateMemberInput) -> Result<Member, String> {
     invoke("create_member", InputArg { input }).await
 }
@@ -516,6 +521,7 @@ pub async fn update_settings(settings: &AppSettings) -> Result<AppSettings, Stri
 
 pub async fn get_overview_stats(
     year: i32,
+    end_year: Option<i32>,
     member_id: Option<&str>,
     status_filter: Option<&str>,
     period_months: Option<&[i32]>,
@@ -524,6 +530,7 @@ pub async fn get_overview_stats(
         "get_overview_stats",
         OverviewStatsArg {
             year,
+            end_year,
             member_id,
             status_filter,
             period_months,

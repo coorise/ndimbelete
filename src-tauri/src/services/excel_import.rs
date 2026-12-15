@@ -943,17 +943,36 @@ fn import_one_row(
                 ],
             )
             .map_err(|e| e.to_string())?;
+            let existing_hash: Option<String> = conn
+                .query_row(
+                    "SELECT password_hash FROM members WHERE id = ?1",
+                    [&id],
+                    |r| r.get(0),
+                )
+                .ok()
+                .flatten();
+            if existing_hash.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                let def_pw = crate::services::auth_service::default_member_password(card);
+                if let Ok(hash) = crate::services::auth_service::hash_password_fast(&def_pw) {
+                    let _ = conn.execute(
+                        "UPDATE members SET password_hash = ?1 WHERE id = ?2",
+                        params![hash, id],
+                    );
+                }
+            }
             id
         }
         Err(_) => {
             let id = Uuid::new_v4().to_string();
+            let def_pw = crate::services::auth_service::default_member_password(card);
+            let password_hash = crate::services::auth_service::hash_password_fast(&def_pw)?;
             conn.execute(
                 "INSERT INTO members (
                     id, card_number, last_name, first_name, adhesion_fee,
                     address, address_complement, postal_code, city, phone, email,
                     bank_transfer_status, status, notes, member_role_id, payment_method,
-                    created_at, updated_at
-                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'active',NULL,?13,?14,?15,?15)",
+                    password_hash, created_at, updated_at
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'active',NULL,?13,?14,?15,?16,?16)",
                 params![
                     id,
                     card,
@@ -969,6 +988,7 @@ fn import_one_row(
                     virement,
                     member_role_id,
                     payment_method,
+                    password_hash,
                     now
                 ],
             )
