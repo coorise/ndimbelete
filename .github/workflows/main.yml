@@ -78,8 +78,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NDIMBELENTE_UPDATE_CHANNEL: main
-          # Baked into the binary as the default collaboration URI (setup + navbar).
-          NDIMBELENTE_BAKED_DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID || 'dimbelente' }}
+          FIREBASE_API_KEY: ${{ vars.FIREBASE_API_KEY }}
         with:
           projectPath: src-tauri
           tagName: v__VERSION__

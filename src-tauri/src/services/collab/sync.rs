@@ -63,6 +63,15 @@ pub struct CollabConnectResult {
 }
 
 pub fn mask_uri(uri: &str) -> String {
+    if super::firestore::is_firestore_uri(uri) {
+        let project = uri
+            .trim()
+            .strip_prefix("firestore://")
+            .or_else(|| uri.trim().strip_prefix("firebase://"))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("dimbelente");
+        return format!("Firebase Firestore ({project})");
+    }
     // Hide password between ://user:PASSWORD@host
     if let Some(scheme_end) = uri.find("://") {
         let rest = &uri[scheme_end + 3..];
@@ -187,7 +196,21 @@ pub fn status(conn: &Connection, staff_id: Option<&str>) -> Result<CollabStatus>
 
     if cfg.connected {
         if let Some(uri) = cfg.uri.as_deref() {
-            if let Ok(mut client) = open_remote(uri) {
+            if super::firestore::is_firestore_uri(uri) {
+                if let Ok(Some(h)) = super::firestore::get_head(uri) {
+                    let head = h.head_commit_id.clone();
+                    remote_head_id = head.clone();
+                    remote_commit_count = Some(h.commit_count);
+                    if let (Some(local), Some(remote)) = (&cfg.last_commit_id, &head) {
+                        pending_remote_push = local != remote;
+                    } else if head.is_some() && cfg.last_commit_id.is_none() {
+                        pending_remote_push = true;
+                    }
+                    if pending_remote_push {
+                        remote_ahead_count = 1;
+                    }
+                }
+            } else if let Ok(mut client) = open_remote(uri) {
                 let _ = ensure_remote_schema(&mut client);
                 if let Ok(row) = client.query_one(
                     "SELECT commit_id FROM collab_head WHERE id = 1",
@@ -286,9 +309,59 @@ pub fn connect_remote(
     password: Option<&str>,
     _pull_if_remote_has_data: bool,
 ) -> Result<CollabConnectResult> {
-    let uri = uri.trim();
-    if uri.is_empty() {
-        return Err(anyhow!("URI obligatoire"));
+    let uri_owned = if uri.trim().is_empty() {
+        super::firestore::default_firestore_uri()
+    } else {
+        uri.trim().to_string()
+    };
+    let uri = uri_owned.as_str();
+
+    if super::firestore::is_firestore_uri(uri) {
+        let head = super::firestore::get_head(uri)?
+            .and_then(|h| h.head_commit_id);
+        if let Some(commit_id) = head {
+            let user = username.map(str::trim).filter(|s| !s.is_empty());
+            let pass = password.filter(|s| !s.is_empty());
+            match (user, pass) {
+                (None, _) | (_, None) => {
+                    let mut cfg = load_config();
+                    cfg.uri = Some(uri.to_string());
+                    cfg.connected = false;
+                    save_config(&cfg)?;
+                    return Ok(CollabConnectResult {
+                        needs_remote_login: true,
+                        status: status(conn, None)?,
+                    });
+                }
+                (Some(_), Some(_)) => {
+                    let bytes = super::firestore::download_commit_snapshot(uri, &commit_id)?;
+                    restore_snapshot_bytes(&bytes, conn)?;
+                    let mut cfg = load_config();
+                    cfg.uri = Some(uri.to_string());
+                    cfg.last_commit_id = Some(commit_id);
+                    cfg.last_synced_data_version = Some(db_data_version(conn)?);
+                    cfg.last_synced_at = Some(now_iso());
+                    cfg.connected = false;
+                    save_config(&cfg)?;
+                    super::listen::start_listener(uri.to_string());
+                    return Ok(CollabConnectResult {
+                        needs_remote_login: false,
+                        status: status(conn, None)?,
+                    });
+                }
+            }
+        }
+        let mut cfg = load_config();
+        cfg.uri = Some(uri.to_string());
+        cfg.connected = true;
+        cfg.last_synced_data_version = db_data_version(conn).ok();
+        cfg.last_synced_at = Some(now_iso());
+        save_config(&cfg)?;
+        super::listen::start_listener(uri.to_string());
+        return Ok(CollabConnectResult {
+            needs_remote_login: false,
+            status: status(conn, None)?,
+        });
     }
 
     let mut client = open_remote(uri)?;
@@ -372,6 +445,19 @@ pub fn pull_head(conn: &mut Connection) -> Result<CollabStatus> {
         return Err(anyhow!("Non connecté au distant"));
     }
     let uri = cfg.uri.as_deref().ok_or_else(|| anyhow!("URI manquante"))?;
+    if super::firestore::is_firestore_uri(uri) {
+        let head = super::firestore::get_head(uri)?
+            .and_then(|h| h.head_commit_id)
+            .ok_or_else(|| anyhow!("Aucune version distante — envoyez d'abord (Push)."))?;
+        let bytes = super::firestore::download_commit_snapshot(uri, &head)?;
+        restore_snapshot_bytes(&bytes, conn)?;
+        let mut cfg = load_config();
+        cfg.last_commit_id = Some(head);
+        cfg.last_synced_data_version = Some(db_data_version(conn)?);
+        cfg.last_synced_at = Some(now_iso());
+        save_config(&cfg)?;
+        return status(conn, None);
+    }
     let mut client = open_remote(uri)?;
     ensure_remote_schema(&mut client)?;
 
@@ -413,6 +499,26 @@ pub fn push_snapshot(
 
     let uri = cfg.uri.as_deref().ok_or_else(|| anyhow!("URI manquante"))?;
     let keep = cfg.keep_commits.max(1);
+
+    if super::firestore::is_firestore_uri(uri) {
+        let snapshot = make_snapshot_bytes(conn)?;
+        let commit_id = Uuid::new_v4().to_string();
+        let cleaned = super::firestore::push_snapshot(
+            uri,
+            &commit_id,
+            &snapshot,
+            &message,
+            author_name.as_deref(),
+            author_staff_id.as_deref(),
+            keep,
+        )?;
+        let mut cfg = load_config();
+        cfg.last_commit_id = Some(commit_id.clone());
+        cfg.last_synced_data_version = Some(db_data_version(conn)?);
+        cfg.last_synced_at = Some(now_iso());
+        save_config(&cfg)?;
+        return Ok(PushResult { commit_id, cleaned });
+    }
 
     let mut client = open_remote(uri)?;
     ensure_remote_schema(&mut client)?;
@@ -641,6 +747,9 @@ pub fn list_commits() -> Result<Vec<CollabCommitInfo>> {
         return Ok(vec![]);
     }
     let uri = cfg.uri.as_deref().ok_or_else(|| anyhow!("URI manquante"))?;
+    if super::firestore::is_firestore_uri(uri) {
+        return super::firestore::list_commits(uri);
+    }
     let mut client = open_remote(uri)?;
     ensure_remote_schema(&mut client)?;
 
@@ -681,6 +790,16 @@ pub fn rollback_to_commit(conn: &mut Connection, commit_id: &str) -> Result<Coll
         return Err(anyhow!("Non connecté au distant"));
     }
     let uri = cfg.uri.as_deref().ok_or_else(|| anyhow!("URI manquante"))?;
+    if super::firestore::is_firestore_uri(uri) {
+        let bytes = super::firestore::download_commit_snapshot(uri, commit_id)?;
+        restore_snapshot_bytes(&bytes, conn)?;
+        let mut cfg = load_config();
+        cfg.last_commit_id = Some(commit_id.to_string());
+        cfg.last_synced_data_version = None;
+        cfg.last_synced_at = Some(now_iso());
+        save_config(&cfg)?;
+        return status(conn, None);
+    }
     let mut client = open_remote(uri)?;
     pull_commit_id(conn, &mut client, commit_id)?;
     // Mark dirty so user is encouraged to push the rollback as a new head if desired.
@@ -700,6 +819,9 @@ pub fn cleanup_old_commits(keep: Option<u32>) -> Result<u64> {
         return Err(anyhow!("Non connecté au distant"));
     }
     let uri = cfg.uri.as_deref().ok_or_else(|| anyhow!("URI manquante"))?;
+    if super::firestore::is_firestore_uri(uri) {
+        return super::firestore::cleanup_old_commits(uri, cfg.keep_commits.max(1));
+    }
     let mut client = open_remote(uri)?;
     ensure_remote_schema(&mut client)?;
     cleanup_with_client(&mut client, cfg.keep_commits.max(1))
@@ -732,6 +854,14 @@ pub fn clear_remote_database() -> Result<()> {
         return Err(anyhow!("Non connecté au distant"));
     }
     let uri = cfg.uri.as_deref().ok_or_else(|| anyhow!("URI manquante"))?;
+    if super::firestore::is_firestore_uri(uri) {
+        super::firestore::clear_remote(uri)?;
+        let mut cfg = load_config();
+        cfg.last_commit_id = None;
+        cfg.last_synced_data_version = None;
+        save_config(&cfg)?;
+        return Ok(());
+    }
     let mut client = open_remote(uri)?;
     client.batch_execute(
         "

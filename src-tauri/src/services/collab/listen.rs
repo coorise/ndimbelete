@@ -69,6 +69,40 @@ pub fn stop_listener() {
 }
 
 fn listen_once(uri: &str) -> anyhow::Result<()> {
+    if super::firestore::is_firestore_uri(uri) {
+        let mut last_head = super::firestore::get_head(uri)
+            .ok()
+            .flatten()
+            .and_then(|h| h.head_commit_id);
+        loop {
+            if LISTEN_STOP.load(Ordering::SeqCst) {
+                break;
+            }
+            thread::sleep(Duration::from_secs(8));
+            if LISTEN_STOP.load(Ordering::SeqCst) {
+                break;
+            }
+            if let Ok(Some(h)) = super::firestore::get_head(uri) {
+                if h.head_commit_id.is_some() && h.head_commit_id != last_head {
+                    last_head = h.head_commit_id.clone();
+                    if let Some(payload) = h.head_commit_id {
+                        if let Some(app) = APP_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                            let _ = app.emit(REMOTE_PUSH_EVENT, payload);
+                        }
+                    }
+                }
+            }
+            let current = LISTEN_URI
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if current.as_deref() != Some(uri) {
+                break;
+            }
+        }
+        return Ok(());
+    }
+
     let mut client = open_remote(uri)?;
     client.batch_execute("LISTEN ndimbelente_push")?;
 
