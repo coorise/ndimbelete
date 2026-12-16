@@ -24,6 +24,21 @@
   let dbPromise = null;
   let dbInstance = null;
   let firebaseCtx = null;
+  let collabMetaCache = null;
+
+  async function loadCollabMeta() {
+    if (collabMetaCache) return collabMetaCache;
+    try {
+      const res = await fetch("/public/collab-meta.json", { cache: "no-store" });
+      if (res.ok) {
+        collabMetaCache = await res.json();
+        return collabMetaCache;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
 
   // ── Helpers ────────────────────────────────────────────────────────────────
   const nowIso = () => new Date().toISOString().slice(0, 19);
@@ -1064,20 +1079,25 @@
       }
 
       case "collab_get_default_uri": {
+        const meta = await loadCollabMeta();
+        if (meta?.uriMasked) return meta.uriMasked;
         const cfg = window.__NDIMBELENTE_FIREBASE_CONFIG__;
         return cfg ? `firebase://${cfg.projectId}` : null;
       }
 
       case "collab_probe": {
+        const meta = await loadCollabMeta();
         const remote = await fetchRemoteSnapshotBytes();
         return {
           ok: true,
-          hasHead: Boolean(remote),
-          headCommitId: localStorage.getItem("ndimbelente.web.lastCommit") || (remote ? "seed" : null),
-          commitCount: remote ? 1 : 0,
-          message: remote
-            ? "Base distante Firebase accessible."
-            : "Connecté à Firebase (aucune sauvegarde distante trouvée pour l'instant).",
+          hasHead: Boolean(remote || meta?.headCommitId),
+          headCommitId: meta?.headCommitId || localStorage.getItem("ndimbelente.web.lastCommit") || (remote ? "seed" : null),
+          commitCount: meta?.commitCount ?? (remote ? 1 : 0),
+          message: meta?.uriMasked
+            ? `Base distante (${meta.uriMasked}) accessible.`
+            : remote
+              ? "Base distante accessible."
+              : "Aucune sauvegarde distante trouvée.",
         };
       }
 
@@ -1115,19 +1135,21 @@
 
       case "collab_status": {
         const isMember = Boolean(currentMemberId());
+        const meta = await loadCollabMeta();
         const cfg = window.__NDIMBELENTE_FIREBASE_CONFIG__;
-        const connected = Boolean(cfg && cfg.projectId);
-        const masked = connected ? `firebase://${cfg.projectId}` : null;
+        const masked = meta?.uriMasked || (cfg?.projectId ? `firebase://${cfg.projectId}` : null);
+        const connected = Boolean(masked);
+        const headId = meta?.headCommitId || localStorage.getItem("ndimbelente.web.lastCommit") || "seed";
         return {
           connected,
           uriMasked: masked,
           defaultUriMasked: masked,
           hasDefaultUri: connected,
-          lastCommitId: localStorage.getItem("ndimbelente.web.lastCommit") || "seed",
+          lastCommitId: headId,
           dirty: false,
           keepCommits: 50,
-          remoteCommitCount: 1,
-          remoteHeadId: localStorage.getItem("ndimbelente.web.lastCommit") || "seed",
+          remoteCommitCount: meta?.commitCount ?? 1,
+          remoteHeadId: headId,
           pendingRemotePush: false,
           canPush: !isMember,
           pushRoleIds: [],
@@ -1139,6 +1161,10 @@
       }
 
       case "collab_list_commits": {
+        const meta = await loadCollabMeta();
+        if (meta?.commits && meta.commits.length > 0) {
+          return meta.commits;
+        }
         const fb = await initFirebase();
         if (!fb) return [];
         try {
