@@ -67,16 +67,11 @@ jobs:
           FIREBASE_MEASUREMENT_ID: ${{ vars.FIREBASE_MEASUREMENT_ID }}
         run: bun run web:config
 
-      - name: Export latest snapshot from PROD_DATABASE_URL into static seed
-        env:
-          PROD_DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
-        run: bun run scripts/export-prod-seed.mjs
-
       - name: Build CSS and WASM static dist/
         env:
           NDIMBELENTE_UPDATE_CHANNEL: web
-          NDIMBELENTE_BAKED_DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
-          PROD_DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID || 'dimbelente' }}
+          FIREBASE_API_KEY: ${{ vars.FIREBASE_API_KEY }}
         run: |
           bun run css:build
           bun run scripts/trunk.mjs build --release

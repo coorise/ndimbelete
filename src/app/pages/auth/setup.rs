@@ -7,7 +7,7 @@ use crate::app::components::layout::PublicNavbar;
 use crate::app::components::ui::{Button, ButtonVariant, Input, TabItem, Tabs};
 use crate::app::hooks::use_auth;
 use crate::app::i18n::use_i18n;
-use crate::app::lib::{api, mask_postgres_uri};
+use crate::app::lib::api;
 
 fn force_setup_demo() -> bool {
     web_sys::window()
@@ -38,11 +38,9 @@ pub fn SetupPage() -> impl IntoView {
     let busy = RwSignal::new(false);
     let checking = RwSignal::new(true);
     let backup_path = RwSignal::new(Option::<String>::None);
-    let remote_uri = RwSignal::new(String::new());
-    let remote_default_uri = RwSignal::new(String::new());
+    let remote_uri = RwSignal::new("firestore://dimbelente".to_string());
     let remote_user = RwSignal::new(String::new());
     let remote_pass = RwSignal::new(String::new());
-    let remote_advanced_open = RwSignal::new(false);
 
     Effect::new(move |_| {
         if auth.session.get().is_some() && !force_setup_demo() {
@@ -54,14 +52,12 @@ pub fn SetupPage() -> impl IntoView {
             match api::needs_setup().await {
                 Ok(true) => {
                     if let Ok(Some(u)) = api::collab_get_default_uri().await {
-                        remote_default_uri.set(u.clone());
                         remote_uri.set(u);
                     }
                     checking.set(false);
                 }
                 Ok(false) if force_setup_demo() => {
                     if let Ok(Some(u)) = api::collab_get_default_uri().await {
-                        remote_default_uri.set(u.clone());
                         remote_uri.set(u);
                     }
                     checking.set(false);
@@ -91,8 +87,6 @@ pub fn SetupPage() -> impl IntoView {
             },
         ]
     });
-
-    let remote_uri_display = Signal::derive(move || mask_postgres_uri(&remote_uri.get()));
 
     view! {
         <div class="min-h-screen">
@@ -143,12 +137,14 @@ pub fn SetupPage() -> impl IntoView {
                         <Button on_click=Callback::new({
                             let navigate = navigate.clone();
                             move |_| {
-                                let u = remote_uri.get_untracked().trim().to_string();
-                                if u.is_empty() {
-                                    error.set(Some(i18n.t_static("setup.remote_uri_missing")));
-                                    remote_advanced_open.set(true);
-                                    return;
-                                }
+                                let u = {
+                                    let raw = remote_uri.get_untracked().trim().to_string();
+                                    if raw.is_empty() {
+                                        "firestore://dimbelente".to_string()
+                                    } else {
+                                        raw
+                                    }
+                                };
                                 let user = remote_user.get_untracked();
                                 let pass = remote_pass.get_untracked();
                                 let has_creds =
@@ -214,83 +210,10 @@ pub fn SetupPage() -> impl IntoView {
                             }}
                         </Button>
 
-                        <div class="mt-2 border-t border-[var(--border)] pt-3">
-                            <button
-                                type="button"
-                                class="inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-[var(--muted)] transition hover:bg-[color-mix(in_srgb,var(--fg)_6%,transparent)] hover:text-[var(--fg)]"
-                                aria-expanded=move || remote_advanced_open.get().to_string()
-                                aria-label=move || i18n.t("setup.remote_advanced")
-                                title=move || i18n.t("setup.remote_advanced")
-                                on:click=move |_| {
-                                    remote_advanced_open.update(|v| *v = !*v);
-                                }
-                            >
-                                <span class="text-base leading-none" aria-hidden="true">
-                                    {move || {
-                                        if remote_advanced_open.get() {
-                                            "▾"
-                                        } else {
-                                            "⚙"
-                                        }
-                                    }}
-                                </span>
-                                <span>{move || i18n.t("setup.remote_advanced")}</span>
-                            </button>
-                            <Show when=move || remote_advanced_open.get()>
-                                <div class="mt-3 flex flex-col gap-3 rounded-xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--fg)_3%,transparent)] p-3">
-                                    <div class="flex flex-col gap-2 sm:flex-row sm:items-end">
-                                        <div class="min-w-0 flex-1">
-                                            <Input
-                                                label_key="collab.uri"
-                                                value=remote_uri_display.into()
-                                                on_input=Callback::new(move |v: String| {
-                                                    if v.contains(":***") {
-                                                        return;
-                                                    }
-                                                    remote_uri.set(v);
-                                                })
-                                                placeholder="postgres://…"
-                                            />
-                                        </div>
-                                        <Button
-                                            variant=ButtonVariant::Secondary
-                                            class="shrink-0"
-                                            on_click=Callback::new(move |_| {
-                                                let fallback =
-                                                    remote_default_uri.get_untracked();
-                                                if !fallback.is_empty() {
-                                                    remote_uri.set(fallback);
-                                                    error.set(None);
-                                                    return;
-                                                }
-                                                spawn_local(async move {
-                                                    match api::collab_get_default_uri().await {
-                                                        Ok(Some(u)) => {
-                                                            remote_default_uri.set(u.clone());
-                                                            remote_uri.set(u);
-                                                            error.set(None);
-                                                        }
-                                                        Ok(None) => {
-                                                            error.set(Some(
-                                                                i18n.t_static(
-                                                                    "setup.remote_no_default",
-                                                                ),
-                                                            ));
-                                                        }
-                                                        Err(e) => error.set(Some(e)),
-                                                    }
-                                                });
-                                            })
-                                        >
-                                            {move || i18n.t("setup.remote_default")}
-                                        </Button>
-                                    </div>
-                                    <p class="text-xs text-[var(--muted)]">
-                                        {move || i18n.t("setup.remote_advanced_help")}
-                                    </p>
-                                </div>
-                            </Show>
-                        </div>
+                        <p class="mt-1 flex items-center gap-2 text-xs text-[var(--muted)]">
+                            <span class="inline-block h-2 w-2 rounded-full bg-emerald-500"></span>
+                            <span>"Synchronisation temps réel Firebase Cloud Firestore"</span>
+                        </p>
                     </div>
 
                     <div

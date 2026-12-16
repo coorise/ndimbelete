@@ -80,10 +80,19 @@ pub fn CollabNavControls() -> impl IntoView {
         let Ok(listen_fn) = listen.dyn_into::<js_sys::Function>() else {
             return;
         };
-        let handler = Closure::wrap(Box::new(move |_ev: JsValue| {
-            remote_alert.set(Some(
-                "Nouvelles données distantes — cliquez sur Recevoir.".into(),
-            ));
+        let handler = Closure::wrap(Box::new(move |ev: JsValue| {
+            let auto = js_sys::Reflect::get(&ev, &JsValue::from_str("payload"))
+                .ok()
+                .and_then(|p| js_sys::Reflect::get(&p, &JsValue::from_str("autoSynced")).ok())
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if auto {
+                remote_alert.set(Some("✓ Données synchronisées automatiquement".into()));
+            } else {
+                remote_alert.set(Some(
+                    "Nouvelles données distantes — cliquez sur Recevoir.".into(),
+                ));
+            }
             spawn_local(async move {
                 if let Ok(s) = api::collab_status().await {
                     status.set(Some(s));
@@ -99,11 +108,12 @@ pub fn CollabNavControls() -> impl IntoView {
     });
 
     let run_connect = move |with_credentials: bool| {
-        let u = uri.get_untracked().trim().to_string();
-        if u.is_empty() {
-            error.set(Some("URI obligatoire".into()));
-            return;
-        }
+        let raw = uri.get_untracked().trim().to_string();
+        let u = if raw.is_empty() {
+            "firestore://dimbelente".to_string()
+        } else {
+            raw
+        };
         let user = if with_credentials {
             Some(remote_user.get_untracked())
         } else {
@@ -278,13 +288,9 @@ pub fn CollabNavControls() -> impl IntoView {
         >
             <div class="flex flex-col gap-3">
                 <Show when=move || !login_step.get()>
-                    <p class="text-sm text-[var(--muted)]">{move || i18n.t("collab.connect_help")}</p>
-                    <Input
-                        label_key="collab.uri"
-                        value=uri.into()
-                        on_input=Callback::new(move |v| uri.set(v))
-                        placeholder="postgres://user:pass@host:port/db?sslmode=require"
-                    />
+                    <p class="text-sm text-[var(--muted)]">
+                        "Connexion directe à Firebase Cloud Firestore (synchronisation temps réel)."
+                    </p>
                 </Show>
                 <Show when=move || login_step.get()>
                     <p class="text-sm text-[var(--muted)]">{move || i18n.t("collab.remote_login_help")}</p>

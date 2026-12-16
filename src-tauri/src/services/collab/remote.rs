@@ -106,6 +106,9 @@ pub fn ensure_remote_schema(client: &mut Client) -> Result<()> {
 }
 
 pub fn probe_remote(uri: &str) -> Result<RemoteProbe> {
+    if super::firestore::is_firestore_uri(uri) {
+        return super::firestore::probe(uri);
+    }
     let mut client = open_remote(uri)?;
     ensure_remote_schema(&mut client)?;
 

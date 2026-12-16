@@ -1,0 +1,45 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Sync metadata pointer (single document: collab_meta/head)
+    match /collab_meta/head {
+      allow read: if true;
+      allow write: if request.resource.data.keys().hasAll(['headCommitId', 'commitCount', 'updatedAt'])
+        && request.resource.data.headCommitId is string
+        && request.resource.data.commitCount is int
+        && request.resource.data.commitCount >= 0
+        && request.resource.data.updatedAt is string;
+    }
+
+    // Immutable commit metadata (lightweight — fast listing)
+    match /collab_commits/{commitId} {
+      allow read: if true;
+      allow create: if request.resource.data.id == commitId
+        && request.resource.data.keys().hasAll(['id', 'message', 'createdAt', 'chunkCount'])
+        && request.resource.data.id is string
+        && request.resource.data.message is string
+        && request.resource.data.createdAt is string
+        && request.resource.data.chunkCount is int
+        && request.resource.data.chunkCount >= 1
+        && request.resource.data.chunkCount <= 100;
+      allow update: if false;
+      allow delete: if true;
+
+      // Chunked gzipped SQLite snapshot (<= 650 KB base64 per chunk)
+      match /chunks/{chunkIndex} {
+        allow read: if true;
+        allow write: if request.resource.data.keys().hasAll(['index', 'data'])
+          && request.resource.data.index is int
+          && request.resource.data.data is string
+          && request.resource.data.data.size() <= 700000;
+        allow delete: if true;
+      }
+    }
+
+    // Deny all other collections by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

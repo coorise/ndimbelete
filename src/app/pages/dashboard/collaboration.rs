@@ -218,11 +218,12 @@ pub fn CollaborationPage() -> impl IntoView {
     };
 
     let do_connect = move || {
-        let u = uri.get_untracked().trim().to_string();
-        if u.is_empty() {
-            error.set(Some("URI obligatoire".into()));
-            return;
-        }
+        let raw = uri.get_untracked().trim().to_string();
+        let u = if raw.is_empty() {
+            "firestore://dimbelente".to_string()
+        } else {
+            raw
+        };
         finish_connect(u, None, None);
     };
 
@@ -260,42 +261,30 @@ pub fn CollaborationPage() -> impl IntoView {
                 <p class="mt-1 text-[var(--muted)]">{move || i18n.t("collab.subtitle")}</p>
             </header>
 
-            // Row 1: URI + Connect XOR Disconnect
-            <div class="flex flex-col gap-3 sm:flex-row sm:items-end">
-                <div class="min-w-0 flex-1">
-                    <Input
-                        label_key="collab.uri"
-                        value=Signal::derive(move || {
-                            if status.get().map(|s| s.connected).unwrap_or(false) {
-                                status
-                                    .get()
-                                    .and_then(|s| s.uri_masked)
-                                    .unwrap_or_else(|| crate::app::lib::mask_postgres_uri(&uri.get()))
-                            } else {
-                                crate::app::lib::mask_postgres_uri(&uri.get())
+            // Row 1: Serverless Firebase Firestore Realtime Sync status (no manual URI needed)
+            <div class="flex flex-col gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div class="min-w-0 space-y-1">
+                    <div class="flex items-center gap-2 text-sm font-semibold">
+                        <span
+                            class=move || {
+                                if status.get().map(|s| s.connected).unwrap_or(false) {
+                                    "inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-500"
+                                } else {
+                                    "inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-amber-500"
+                                }
                             }
-                        }).into()
-                        on_input=Callback::new(move |v: String| {
-                            if status.get_untracked().map(|s| s.connected).unwrap_or(false) {
-                                return;
-                            }
-                            // Ignore edits of the already-masked display; accept a fresh pasted URI.
-                            if v.contains(":***") {
-                                return;
-                            }
-                            uri.set(v);
-                        })
-                        placeholder="postgres://user:pass@host:port/db?sslmode=require"
-                        disabled_signal=Signal::derive(move || {
-                            status.get().map(|s| s.connected).unwrap_or(false)
-                        })
-                    />
+                        ></span>
+                        <span>"Firebase Cloud Firestore · Synchronisation temps réel"</span>
+                    </div>
+                    <p class="text-xs text-[var(--muted)]">
+                        "Les modifications sont synchronisées automatiquement entre tous les appareils. Les boutons Envoyer et Recevoir restent disponibles à la demande."
+                    </p>
                 </div>
                 <div class="flex shrink-0 flex-wrap gap-2">
                     <Show when=move || !status.get().map(|s| s.connected).unwrap_or(false)>
                         <button
                             type="button"
-                            class="tap-target rounded-xl border border-sky-500 bg-sky-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
+                            class="tap-target rounded-xl border border-sky-500 bg-sky-600 px-3 py-2 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
                             disabled=move || busy.get()
                             on:click=move |_| do_connect()
                         >
@@ -311,7 +300,7 @@ pub fn CollaborationPage() -> impl IntoView {
                     <Show when=move || status.get().map(|s| s.connected).unwrap_or(false)>
                         <button
                             type="button"
-                            class="tap-target rounded-xl border border-[var(--brand-red)] bg-[var(--brand-red)] px-3 py-2.5 text-sm font-semibold text-white hover:brightness-110 disabled:opacity-50"
+                            class="tap-target rounded-xl border border-[var(--brand-red)] bg-[var(--brand-red)] px-3 py-2 text-sm font-semibold text-white hover:brightness-110 disabled:opacity-50"
                             disabled=move || busy.get()
                             on:click=move |_| do_disconnect()
                         >

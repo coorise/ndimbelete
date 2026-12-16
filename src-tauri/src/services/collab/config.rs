@@ -62,13 +62,29 @@ pub fn collab_config_path() -> Result<PathBuf> {
 }
 
 pub fn load_config() -> CollabConfig {
+    let default_fs = super::firestore::default_firestore_uri();
     let Ok(path) = collab_config_path() else {
-        return CollabConfig::default();
+        return CollabConfig {
+            uri: Some(default_fs),
+            connected: true,
+            ..CollabConfig::default()
+        };
     };
-    match fs::read_to_string(&path) {
+    let mut cfg: CollabConfig = match fs::read_to_string(&path) {
         Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
         Err(_) => CollabConfig::default(),
+    };
+    // Seamlessly migrate legacy PostgreSQL or empty config to Firebase Firestore
+    let needs_migrate = match cfg.uri.as_deref() {
+        None => true,
+        Some(u) => u.trim().is_empty() || u.starts_with("postgres://") || u.starts_with("postgresql://"),
+    };
+    if needs_migrate {
+        cfg.uri = Some(default_fs);
+        cfg.connected = true;
+        let _ = save_config(&cfg);
     }
+    cfg
 }
 
 pub fn save_config(cfg: &CollabConfig) -> Result<()> {
@@ -78,20 +94,10 @@ pub fn save_config(cfg: &CollabConfig) -> Result<()> {
     Ok(())
 }
 
-/// Resolve the default collaboration PostgreSQL URI.
-///
-/// Order:
-/// 1. Runtime `DATABASE_URL` / `NDIMBELENTE_DATABASE_URL` (from process env or `.env`)
-/// 2. Compile-time bake from CI (`DEV_DATABASE_URL` / `PROD_DATABASE_URL` →
-///    `NDIMBELENTE_BAKED_DATABASE_URL`) so installed builds ship a default remote
+/// Resolve the default collaboration URI (Firebase Firestore).
 pub fn default_database_url() -> Option<String> {
     load_dotenv_files();
-    std::env::var("DATABASE_URL")
-        .or_else(|_| std::env::var("NDIMBELENTE_DATABASE_URL"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(baked_database_url)
+    Some(super::firestore::default_firestore_uri())
 }
 
 /// URI embedded at compile time by `build.rs` (release workflows).

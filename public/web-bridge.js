@@ -21,23 +21,46 @@
     11: "Nov",
   };
 
+  const CHUNK_SIZE = 600000;
   let dbPromise = null;
   let dbInstance = null;
+  let sqlModule = null;
   let firebaseCtx = null;
-  let collabMetaCache = null;
+  let remoteHeadMeta = null;
+  let realtimeUnsub = null;
+  let localDirty = false;
+  let localChangeCount = 0;
+  let autoPushTimer = null;
+  let pushInFlight = false;
+  let lastPushedCommitId = null;
 
-  async function loadCollabMeta() {
-    if (collabMetaCache) return collabMetaCache;
-    try {
-      const res = await fetch("/public/collab-meta.json", { cache: "no-store" });
-      if (res.ok) {
-        collabMetaCache = await res.json();
-        return collabMetaCache;
+  const tauriListeners = new Map();
+  function emitTauriEvent(name, payload) {
+    const list = tauriListeners.get(name);
+    if (!list) return;
+    for (const fn of list) {
+      try {
+        fn({ event: name, payload });
+      } catch {
+        // ignore listener error
       }
-    } catch {
-      // ignore
     }
-    return null;
+  }
+
+  function bytesToBase64(bytes) {
+    let binary = "";
+    const step = 0x8000;
+    for (let i = 0; i < bytes.length; i += step) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+    }
+    return btoa(binary);
+  }
+
+  function base64ToBytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
   }
 
   // ── Helpers ────────────────────────────────────────────────────────────────
@@ -169,19 +192,68 @@
     }
   }
 
+  async function fetchFirestoreHead(fb) {
+    if (!fb) return null;
+    try {
+      const snap = await fb.fsMod.getDoc(fb.fsMod.doc(fb.db, "collab_meta", "head"));
+      if (snap.exists()) {
+        remoteHeadMeta = snap.data();
+        return remoteHeadMeta;
+      }
+    } catch (e) {
+      console.warn("[web-bridge] fetchFirestoreHead error:", e);
+    }
+    return null;
+  }
+
+  async function fetchFirestoreCommitSnapshot(fb, commitId) {
+    if (!fb || !commitId) return null;
+    const commitRef = fb.fsMod.doc(fb.db, "collab_commits", commitId);
+    const commitSnap = await fb.fsMod.getDoc(commitRef);
+    if (!commitSnap.exists()) return null;
+    const data = commitSnap.data();
+    const chunkCount = Number(data.chunkCount || 0);
+    let b64 = "";
+    if (chunkCount > 0) {
+      const chunkPromises = [];
+      for (let i = 0; i < chunkCount; i++) {
+        chunkPromises.push(
+          fb.fsMod.getDoc(fb.fsMod.doc(fb.db, "collab_commits", commitId, "chunks", String(i)))
+        );
+      }
+      const chunkSnaps = await Promise.all(chunkPromises);
+      for (const cs of chunkSnaps) {
+        if (!cs.exists()) throw new Error("Chunk manquant pour la version " + commitId);
+        b64 += cs.data().data || "";
+      }
+    } else if (data.snapshotB64) {
+      b64 = data.snapshotB64;
+    } else {
+      return null;
+    }
+    const gzBytes = base64ToBytes(b64);
+    const isGzip = gzBytes.length >= 2 && gzBytes[0] === 0x1f && gzBytes[1] === 0x8b;
+    return isGzip ? await gunzip(gzBytes) : gzBytes;
+  }
+
   async function fetchRemoteSnapshotBytes() {
-    // 1. Try Firebase Storage `snapshots/latest.db.gz`
+    // 1. Primary: Cloud Firestore (`collab_meta/head` -> `collab_commits/{headId}/chunks/*`)
     const fb = await initFirebase();
     if (fb) {
       try {
-        const r = fb.storageMod.ref(fb.storage, "snapshots/latest.db.gz");
-        const buf = await fb.storageMod.getBytes(r);
-        return await gunzip(new Uint8Array(buf));
-      } catch {
-        // Fallback to local seed
+        const head = await fetchFirestoreHead(fb);
+        if (head?.headCommitId) {
+          const bytes = await fetchFirestoreCommitSnapshot(fb, head.headCommitId);
+          if (bytes) {
+            localStorage.setItem("ndimbelente.web.lastCommit", head.headCommitId);
+            return bytes;
+          }
+        }
+      } catch (e) {
+        console.warn("[web-bridge] Firestore snapshot fetch failed:", e);
       }
     }
-    // 2. Try local `/public/seed.db.gz` (available during local port 2003 testing)
+    // 2. Fallback: static `/public/seed.db.gz` if present
     try {
       const res = await fetch("/public/seed.db.gz", { cache: "no-store" });
       if (res.ok) {
@@ -193,6 +265,173 @@
     }
     return null;
   }
+
+  async function applyRemoteSnapshotBytes(rawBytes, commitId) {
+    if (!rawBytes || !sqlModule) return;
+    const nextDb = new sqlModule.Database(new Uint8Array(rawBytes));
+    ensureSchemaAndSeed(nextDb);
+    if (dbInstance) {
+      try {
+        dbInstance.close();
+      } catch {}
+    }
+    dbInstance = nextDb;
+    await persistDb();
+    if (commitId) {
+      localStorage.setItem("ndimbelente.web.lastCommit", commitId);
+    }
+    localDirty = false;
+    localChangeCount = 0;
+  }
+
+  function startRealtimeFirestoreSync(fb) {
+    if (!fb || realtimeUnsub) return;
+    try {
+      const headRef = fb.fsMod.doc(fb.db, "collab_meta", "head");
+      realtimeUnsub = fb.fsMod.onSnapshot(
+        headRef,
+        async (snap) => {
+          if (!snap.exists()) return;
+          const head = snap.data();
+          remoteHeadMeta = head;
+          const remoteId = head.headCommitId;
+          const localId = localStorage.getItem("ndimbelente.web.lastCommit");
+          if (
+            remoteId &&
+            remoteId !== localId &&
+            remoteId !== lastPushedCommitId &&
+            !pushInFlight
+          ) {
+            try {
+              const rawBytes = await fetchFirestoreCommitSnapshot(fb, remoteId);
+              if (rawBytes) {
+                await applyRemoteSnapshotBytes(rawBytes, remoteId);
+                emitTauriEvent("collab://remote-push", {
+                  commitId: remoteId,
+                  updatedBy: head.updatedBy || "",
+                  autoSynced: true,
+                });
+              }
+            } catch (e) {
+              console.warn("[web-bridge] Auto-pull failed:", e);
+            }
+          }
+        },
+        (err) => {
+          console.warn("[web-bridge] Realtime listener error:", err);
+        }
+      );
+    } catch (e) {
+      console.warn("[web-bridge] Could not start realtime listener:", e);
+    }
+  }
+
+  async function pushFirestoreCommit(message) {
+    if (currentMemberId()) {
+      throw new Error("Les membres sont en lecture seule (réception uniquement).");
+    }
+    const fb = await initFirebase();
+    if (!fb) throw new Error("Firebase non configuré");
+    if (!dbInstance) throw new Error("Base locale non initialisée");
+
+    pushInFlight = true;
+    try {
+      const staffId = getSessionRaw();
+      let authorName = "Web";
+      if (staffId && !staffId.startsWith(MEMBER_PREFIX)) {
+        const sRow = queryOne(dbInstance, "SELECT full_name FROM staff WHERE id = ?", [staffId]);
+        if (sRow?.full_name) authorName = String(sRow.full_name);
+      }
+
+      const gz = await gzip(dbInstance.export());
+      const b64 = bytesToBase64(gz);
+      const chunkCount = Math.max(1, Math.ceil(b64.length / CHUNK_SIZE));
+      const commitId = uuid();
+      const createdAt = new Date().toISOString();
+      lastPushedCommitId = commitId;
+
+      // 1. Upload chunks in parallel
+      const chunkWrites = [];
+      for (let i = 0; i < chunkCount; i++) {
+        const slice = b64.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+        chunkWrites.push(
+          fb.fsMod.setDoc(
+            fb.fsMod.doc(fb.db, "collab_commits", commitId, "chunks", String(i)),
+            { index: i, data: slice }
+          )
+        );
+      }
+      await Promise.all(chunkWrites);
+
+      // 2. Atomically record commit + advance collab_meta/head in a Firestore transaction
+      const headRef = fb.fsMod.doc(fb.db, "collab_meta", "head");
+      const commitRef = fb.fsMod.doc(fb.db, "collab_commits", commitId);
+      await fb.fsMod.runTransaction(fb.db, async (tx) => {
+        const headSnap = await tx.get(headRef);
+        const prev = headSnap.exists() ? headSnap.data() : {};
+        const prevHeadId = prev.headCommitId || "";
+        const prevCount = Number(prev.commitCount || 0);
+        const keepCommits = Number(prev.keepCommits || 50);
+
+        tx.set(commitRef, {
+          id: commitId,
+          message: message || "Synchronisation automatique",
+          authorName,
+          authorStaffId: staffId || "",
+          createdAt,
+          parentId: prevHeadId,
+          chunkCount,
+          sizeBytes: gz.length,
+        });
+
+        tx.set(headRef, {
+          headCommitId: commitId,
+          commitCount: prevCount + 1,
+          updatedAt: createdAt,
+          updatedBy: authorName,
+          keepCommits,
+          pushRoleIds: prev.pushRoleIds || [],
+          pushStaffIds: prev.pushStaffIds || [],
+        });
+      });
+
+      localStorage.setItem("ndimbelente.web.lastCommit", commitId);
+      localDirty = false;
+      localChangeCount = 0;
+      remoteHeadMeta = {
+        ...(remoteHeadMeta || {}),
+        headCommitId: commitId,
+        commitCount: Number(remoteHeadMeta?.commitCount || 0) + 1,
+        updatedAt: createdAt,
+        updatedBy: authorName,
+      };
+      return { commitId, cleaned: 0 };
+    } finally {
+      pushInFlight = false;
+    }
+  }
+
+  function scheduleAutoPush(reason) {
+    if (currentMemberId()) return;
+    localDirty = true;
+    localChangeCount += 1;
+    if (autoPushTimer) clearTimeout(autoPushTimer);
+    autoPushTimer = setTimeout(async () => {
+      autoPushTimer = null;
+      if (!localDirty || pushInFlight || currentMemberId()) return;
+      try {
+        await pushFirestoreCommit(reason || "Synchronisation automatique");
+      } catch (e) {
+        console.warn("[web-bridge] Auto-push deferred (will retry):", e);
+      }
+    }, 1500);
+  }
+
+  window.addEventListener("online", () => {
+    if (localDirty && !pushInFlight && !currentMemberId()) {
+      scheduleAutoPush("Synchronisation après reconnexion");
+    }
+  });
 
   // ── sql.js loader + schema ─────────────────────────────────────────────────
   function loadSqlJsScript() {
@@ -260,11 +499,12 @@
         locateFile: (file) =>
           `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${file}`,
       });
+      sqlModule = SQL;
       let raw = await idbGet(IDB_KEY);
       let db = raw ? new SQL.Database(new Uint8Array(raw)) : null;
       if (db) {
         ensureSchemaAndSeed(db);
-        // If a previous visit cached an empty DB (0 staff), automatically load the baked/remote seed.
+        // If a previous visit cached an empty DB (0 staff), automatically load the Firestore snapshot.
         const staffCount = Number(scalar(db, "SELECT COUNT(*) FROM staff") || 0);
         if (staffCount === 0) {
           const remote = await fetchRemoteSnapshotBytes();
@@ -280,7 +520,8 @@
       ensureSchemaAndSeed(db);
       dbInstance = db;
       await persistDb();
-      initFirebase();
+      const fb = await initFirebase();
+      if (fb) startRealtimeFirestoreSync(fb);
       return db;
     })();
     return dbPromise;
@@ -483,8 +724,44 @@
     };
   }
 
+  const MUTATING_COMMANDS = new Set([
+    "create_member",
+    "update_member",
+    "delete_member",
+    "set_period_payment",
+    "record_payment",
+    "clear_period_payment",
+    "update_member_meta",
+    "create_staff",
+    "update_staff",
+    "delete_staff",
+    "update_settings",
+    "create_period",
+    "update_period",
+    "delete_period",
+    "create_year",
+    "update_year",
+    "import_excel",
+    "create_role",
+    "update_role",
+    "delete_role",
+    "create_member_role",
+    "update_member_role",
+    "delete_member_role",
+    "update_my_profile",
+    "change_my_password",
+  ]);
+
   // ── Command Router ─────────────────────────────────────────────────────────
   async function invoke(cmd, args = {}) {
+    const res = await dispatchCommand(cmd, args);
+    if (MUTATING_COMMANDS.has(cmd)) {
+      scheduleAutoPush("Synchronisation automatique");
+    }
+    return res;
+  }
+
+  async function dispatchCommand(cmd, args = {}) {
     const db = await getDb();
 
     switch (cmd) {
@@ -1079,42 +1356,35 @@
       }
 
       case "collab_get_default_uri": {
-        const meta = await loadCollabMeta();
-        if (meta?.uriMasked) return meta.uriMasked;
         const cfg = window.__NDIMBELENTE_FIREBASE_CONFIG__;
-        return cfg ? `firebase://${cfg.projectId}` : null;
+        return cfg ? `firestore://${cfg.projectId}` : "firestore://dimbelente";
       }
 
       case "collab_probe": {
-        const meta = await loadCollabMeta();
-        const remote = await fetchRemoteSnapshotBytes();
+        const fb = await initFirebase();
+        const head = await fetchFirestoreHead(fb);
+        const count = Number(head?.commitCount || 0);
         return {
-          ok: true,
-          hasHead: Boolean(remote || meta?.headCommitId),
-          headCommitId: meta?.headCommitId || localStorage.getItem("ndimbelente.web.lastCommit") || (remote ? "seed" : null),
-          commitCount: meta?.commitCount ?? (remote ? 1 : 0),
-          message: meta?.uriMasked
-            ? `Base distante (${meta.uriMasked}) accessible.`
-            : remote
-              ? "Base distante accessible."
-              : "Aucune sauvegarde distante trouvée.",
+          ok: Boolean(fb),
+          hasHead: Boolean(head?.headCommitId),
+          headCommitId: head?.headCommitId || null,
+          commitCount: count,
+          message: head?.headCommitId
+            ? `${count} version(s) disponible(s) sur Firebase Firestore (temps réel actif).`
+            : "Connecté à Firebase Firestore — prêt pour la synchronisation.",
         };
       }
 
       case "collab_connect": {
-        const remote = await fetchRemoteSnapshotBytes();
-        if (!remote) {
-          throw new Error(
-            "Aucune sauvegarde distante trouvée sur Firebase Storage (snapshots/latest.db.gz). Publiez d'abord un snapshot depuis l'application ou activez Firebase Storage."
-          );
+        const fb = await initFirebase();
+        const head = await fetchFirestoreHead(fb);
+        if (head?.headCommitId) {
+          const remote = await fetchFirestoreCommitSnapshot(fb, head.headCommitId);
+          if (remote) {
+            await applyRemoteSnapshotBytes(remote, head.headCommitId);
+          }
         }
-        const SQL = await window.initSqlJs({
-          locateFile: (file) =>
-            `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${file}`,
-        });
-        dbInstance = new SQL.Database(remote);
-        ensureSchemaAndSeed(dbInstance);
-        await persistDb();
+        if (fb) startRealtimeFirestoreSync(fb);
 
         let session = null;
         if (args.username && args.password) {
@@ -1124,7 +1394,7 @@
         }
         const status = await invoke("collab_status");
         return {
-          needsRemoteLogin: !session,
+          needsRemoteLogin: Boolean(head?.headCommitId) && !session,
           status,
           session,
         };
@@ -1135,39 +1405,38 @@
 
       case "collab_status": {
         const isMember = Boolean(currentMemberId());
-        const meta = await loadCollabMeta();
+        const fb = await initFirebase();
+        const head = remoteHeadMeta || (await fetchFirestoreHead(fb));
         const cfg = window.__NDIMBELENTE_FIREBASE_CONFIG__;
-        const masked = meta?.uriMasked || (cfg?.projectId ? `firebase://${cfg.projectId}` : null);
-        const connected = Boolean(masked);
-        const headId = meta?.headCommitId || localStorage.getItem("ndimbelente.web.lastCommit") || "seed";
+        const projectId = cfg?.projectId || "dimbelente";
+        const localId = localStorage.getItem("ndimbelente.web.lastCommit") || head?.headCommitId || null;
+        const remoteId = head?.headCommitId || null;
+        const remoteAhead = remoteId && localId && remoteId !== localId ? 1 : 0;
         return {
-          connected,
-          uriMasked: masked,
-          defaultUriMasked: masked,
-          hasDefaultUri: connected,
-          lastCommitId: headId,
-          dirty: false,
-          keepCommits: 50,
-          remoteCommitCount: meta?.commitCount ?? 1,
-          remoteHeadId: headId,
-          pendingRemotePush: false,
+          connected: Boolean(fb),
+          uriMasked: `Firebase Firestore (${projectId})`,
+          defaultUriMasked: `Firebase Firestore (${projectId})`,
+          hasDefaultUri: Boolean(fb),
+          lastCommitId: localId,
+          dirty: localDirty,
+          keepCommits: Number(head?.keepCommits || 50),
+          remoteCommitCount: Number(head?.commitCount || 0),
+          remoteHeadId: remoteId,
+          pendingRemotePush: remoteAhead > 0,
           canPush: !isMember,
-          pushRoleIds: [],
-          pushStaffIds: [],
+          pushRoleIds: head?.pushRoleIds || [],
+          pushStaffIds: head?.pushStaffIds || [],
           rootStaffId: null,
-          localChangeCount: 0,
-          remoteAheadCount: 0,
+          localChangeCount,
+          remoteAheadCount: remoteAhead,
         };
       }
 
       case "collab_list_commits": {
-        const meta = await loadCollabMeta();
-        if (meta?.commits && meta.commits.length > 0) {
-          return meta.commits;
-        }
         const fb = await initFirebase();
         if (!fb) return [];
         try {
+          const head = remoteHeadMeta || (await fetchFirestoreHead(fb));
           const q = fb.fsMod.query(
             fb.fsMod.collection(fb.db, "collab_commits"),
             fb.fsMod.orderBy("createdAt", "desc"),
@@ -1176,17 +1445,19 @@
           const snap = await fb.fsMod.getDocs(q);
           return snap.docs.map((d, idx) => {
             const data = d.data();
+            const id = data.id || d.id;
             return {
-              id: data.commitId || d.id,
+              id,
               message: data.message || "",
               authorName: data.authorName || null,
               authorStaffId: data.authorStaffId || null,
               createdAt: data.createdAt || "",
               parentId: data.parentId || null,
-              isHead: idx === 0,
+              isHead: head?.headCommitId ? id === head.headCommitId : idx === 0,
             };
           });
-        } catch {
+        } catch (e) {
+          console.warn("[web-bridge] collab_list_commits error:", e);
           return [];
         }
       }
@@ -1199,45 +1470,61 @@
         );
 
       case "collab_pull": {
-        const rawBytes = await fetchRemoteSnapshotBytes();
-        if (!rawBytes) {
-          throw new Error(
-            "Aucun snapshot distant trouvé sur Firebase Storage (snapshots/latest.db.gz)."
-          );
+        const fb = await initFirebase();
+        const head = await fetchFirestoreHead(fb);
+        if (!head?.headCommitId) {
+          throw new Error("Aucune version distante trouvée dans Firebase Firestore.");
         }
-        const SQL = await window.initSqlJs({
-          locateFile: (file) =>
-            `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${file}`,
-        });
-        dbInstance = new SQL.Database(rawBytes);
-        ensureSchemaAndSeed(dbInstance);
-        await persistDb();
+        const rawBytes = await fetchFirestoreCommitSnapshot(fb, head.headCommitId);
+        if (!rawBytes) {
+          throw new Error("Impossible de télécharger la version distante.");
+        }
+        await applyRemoteSnapshotBytes(rawBytes, head.headCommitId);
         return invoke("collab_status");
       }
 
       case "collab_push": {
-        if (currentMemberId()) {
-          throw new Error("Les membres sont en lecture seule (réception uniquement).");
-        }
+        return pushFirestoreCommit(args.message || "Synchronisation manuelle (Web)");
+      }
+
+      case "collab_rollback": {
+        const fb = await initFirebase();
+        const commitId = args.commitId || args.commit_id;
+        if (!commitId) throw new Error("Identifiant de version manquant.");
+        const rawBytes = await fetchFirestoreCommitSnapshot(fb, commitId);
+        if (!rawBytes) throw new Error("Version introuvable dans Firestore.");
+        await applyRemoteSnapshotBytes(rawBytes, commitId);
+        return invoke("collab_status");
+      }
+
+      case "collab_save_settings": {
         const fb = await initFirebase();
         if (!fb) throw new Error("Firebase non configuré");
-        const gz = await gzip(db.export());
-        const r = fb.storageMod.ref(fb.storage, "snapshots/latest.db.gz");
-        await fb.storageMod.uploadBytes(r, gz, { contentType: "application/gzip" });
-        const commitId = uuid().slice(0, 8);
-        try {
-          await fb.fsMod.addDoc(fb.fsMod.collection(fb.db, "collab_commits"), {
-            commitId,
-            createdAt: new Date().toISOString(),
-            authorName: "Web",
-            message: args.message || "Synchronisation Web",
-            sizeBytes: gz.length,
+        const headRef = fb.fsMod.doc(fb.db, "collab_meta", "head");
+        const keep = Number(args.keepCommits ?? args.keep_commits ?? 50);
+        const pushRoles = args.pushRoleIds ?? args.push_role_ids ?? [];
+        const pushStaff = args.pushStaffIds ?? args.push_staff_ids ?? [];
+        await fb.fsMod.runTransaction(fb.db, async (tx) => {
+          const snap = await tx.get(headRef);
+          const cur = snap.exists() ? snap.data() : {
+            headCommitId: "",
+            commitCount: 0,
+            updatedAt: new Date().toISOString(),
+          };
+          tx.set(headRef, {
+            ...cur,
+            keepCommits: keep,
+            pushRoleIds: pushRoles,
+            pushStaffIds: pushStaff,
           });
-        } catch {
-          // Firestore metadata optional
-        }
-        localStorage.setItem("ndimbelente.web.lastCommit", commitId);
-        return { commitId, cleaned: 0 };
+        });
+        remoteHeadMeta = {
+          ...(remoteHeadMeta || {}),
+          keepCommits: keep,
+          pushRoleIds: pushRoles,
+          pushStaffIds: pushStaff,
+        };
+        return invoke("collab_status");
       }
 
       case "list_printers":
@@ -1389,8 +1676,12 @@
   window.__TAURI__ = {
     core: { invoke },
     event: {
-      listen: async () => () => {},
+      listen: async (name, handler) => {
+        if (!tauriListeners.has(name)) tauriListeners.set(name, new Set());
+        tauriListeners.get(name).add(handler);
+        return () => tauriListeners.get(name)?.delete(handler);
+      },
     },
   };
-  console.info("[Ndimbelente] Web static bridge active (sql.js + Firebase).");
+  console.info("[Ndimbelente] Web static bridge active (sql.js + Firestore Realtime).");
 })();

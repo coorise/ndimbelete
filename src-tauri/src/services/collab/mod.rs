@@ -4,6 +4,7 @@
 //! Push/pull overwrite the other side; rollback restores a prior commit.
 
 mod config;
+pub mod firestore;
 mod listen;
 mod remote;
 mod snapshot;

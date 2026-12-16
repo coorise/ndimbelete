@@ -193,6 +193,7 @@ pub fn CotisationsPage() -> impl IntoView {
     let view_open = RwSignal::new(false);
     let view_row = RwSignal::new(Option::<YearGridRow>::None);
     let prefill_member = RwSignal::new(String::new());
+    let open_action_row = RwSignal::new(Option::<String>::None);
 
     let selected = RwSignal::new(Vec::<String>::new());
     let row_density = RwSignal::new(0.35_f64);
@@ -1459,6 +1460,9 @@ pub fn CotisationsPage() -> impl IntoView {
                                     let row_edit = row.clone();
                                     let row_clear = row.clone();
                                     let row_receipt = row.clone();
+                                    let row_mobile = StoredValue::new(row.clone());
+                                    let mid_menu = row.member.id.clone();
+                                    let mid_menu_check = row.member.id.clone();
                                     view! {
                                         <Tr>
                                             <Td>
@@ -1593,7 +1597,8 @@ pub fn CotisationsPage() -> impl IntoView {
                                             <Td class="font-semibold text-[var(--brand)]">{total_paid_disp}</Td>
                                             <Td class=bal_cls>{bal}</Td>
                                             <Td sticky=true>
-                                                <div class="flex flex-nowrap gap-1">
+                                                // Desktop: inline action buttons
+                                                <div class="hidden flex-nowrap gap-1 md:flex">
                                                     <Button
                                                         variant=ButtonVariant::Secondary
                                                         class="!min-h-8 !px-2 !py-1 text-sm"
@@ -1684,6 +1689,135 @@ pub fn CotisationsPage() -> impl IntoView {
                                                     >
                                                         "🧾"
                                                     </Button>
+                                                </div>
+
+                                                // Mobile: compact 3-dots menu button so the table keeps full width
+                                                <div class="relative flex justify-end md:hidden">
+                                                    <button
+                                                        type="button"
+                                                        class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-base font-bold leading-none text-[var(--fg)] hover:bg-[color-mix(in_srgb,var(--fg)_8%,transparent)]"
+                                                        aria-label="Actions"
+                                                        on:click=move |_| {
+                                                            let id = mid_menu.clone();
+                                                            open_action_row.update(|cur| {
+                                                                if cur.as_deref() == Some(id.as_str()) {
+                                                                    *cur = None;
+                                                                } else {
+                                                                    *cur = Some(id);
+                                                                }
+                                                            });
+                                                        }
+                                                    >
+                                                        "⋮"
+                                                    </button>
+                                                    <Show when=move || {
+                                                        open_action_row.get().as_deref()
+                                                            == Some(mid_menu_check.as_str())
+                                                    }>
+                                                        <div class="absolute right-0 top-9 z-50 flex w-44 flex-col gap-0.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-xl">
+                                                            <button
+                                                                type="button"
+                                                                class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm hover:bg-[color-mix(in_srgb,var(--fg)_6%,transparent)]"
+                                                                on:click=move |_| {
+                                                                    open_action_row.set(None);
+                                                                    view_row.set(Some(row_mobile.get_value()));
+                                                                    view_open.set(true);
+                                                                }
+                                                            >
+                                                                <span>"👁"</span>
+                                                                <span>"Voir détails"</span>
+                                                            </button>
+                                                            <Show when=move || can_write.get()>
+                                                                <button
+                                                                    type="button"
+                                                                    class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-[var(--brand)] hover:bg-[color-mix(in_srgb,var(--brand)_10%,transparent)]"
+                                                                    on:click=move |_| {
+                                                                        open_action_row.set(None);
+                                                                        prefill_member.set(row_mobile.get_value().member.id);
+                                                                        pay_open.set(true);
+                                                                    }
+                                                                >
+                                                                    <span>"✎"</span>
+                                                                    <span>"Modifier"</span>
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-[var(--brand-red)] hover:bg-[color-mix(in_srgb,var(--brand-red)_10%,transparent)]"
+                                                                    on:click=move |_| {
+                                                                        open_action_row.set(None);
+                                                                        let row_c = row_mobile.get_value();
+                                                                        let mid = row_c.member.id.clone();
+                                                                        let pid = current_period.get_untracked();
+                                                                        if pid.is_empty() {
+                                                                            error.set(Some("Sélectionnez un mois actuel.".into()));
+                                                                            return;
+                                                                        }
+                                                                        let name = format!("{} {}", row_c.member.last_name, row_c.member.first_name);
+                                                                        clear_confirm.set(Some((mid, pid, name)));
+                                                                    }
+                                                                >
+                                                                    <span>"🗑"</span>
+                                                                    <span>"Effacer"</span>
+                                                                </button>
+                                                            </Show>
+                                                            <button
+                                                                type="button"
+                                                                class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm hover:bg-[color-mix(in_srgb,var(--fg)_6%,transparent)]"
+                                                                on:click=move |_| {
+                                                                    open_action_row.set(None);
+                                                                    let row_r = row_mobile.get_value();
+                                                                    let pid = current_period.get_untracked();
+                                                                    let y = year.get_untracked();
+                                                                    let periods = grid
+                                                                        .get_untracked()
+                                                                        .map(|g| g.periods)
+                                                                        .unwrap_or_default();
+                                                                    let cell = row_r
+                                                                        .periods
+                                                                        .iter()
+                                                                        .find(|c| {
+                                                                            c.period_id == pid
+                                                                                && c.amount_paid
+                                                                                    .map(|p| p > 0.001)
+                                                                                    .unwrap_or(false)
+                                                                        })
+                                                                        .or_else(|| last_paid_cell(&row_r));
+                                                                    let amount = cell.and_then(|c| c.amount_paid).unwrap_or(0.0);
+                                                                    let period_label = cell
+                                                                        .map(|c| c.label.clone())
+                                                                        .unwrap_or_default();
+                                                                    let pay_date = receipt_date_for_cell(
+                                                                        last_paid_cell(&row_r),
+                                                                        &periods,
+                                                                        y,
+                                                                    );
+                                                                    receipt.set(Some(build_payment_receipt(
+                                                                        format!(
+                                                                            "{} {}",
+                                                                            row_r.member.last_name,
+                                                                            row_r.member.first_name
+                                                                        ),
+                                                                        row_r.member.card_number.clone(),
+                                                                        row_r.member.id.clone(),
+                                                                        period_label,
+                                                                        amount,
+                                                                        row_r.balance,
+                                                                        row_r.total_paid,
+                                                                        y,
+                                                                        org_name.get_untracked(),
+                                                                        String::new(),
+                                                                        monthly_amt,
+                                                                        row_r.prior_december_debt,
+                                                                        pay_date,
+                                                                        row_r.member.payment_method.clone(),
+                                                                    )));
+                                                                }
+                                                            >
+                                                                <span>"🧾"</span>
+                                                                <span>"Reçu"</span>
+                                                            </button>
+                                                        </div>
+                                                    </Show>
                                                 </div>
                                             </Td>
                                         </Tr>
