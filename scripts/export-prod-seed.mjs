@@ -80,6 +80,51 @@ try {
   console.log(
     `[export-prod-seed] Wrote ${outPath} from commit ${commitId} (${(finalGz.length / 1024).toFixed(1)} KB).`
   );
+
+  // Mask password in PROD_DATABASE_URL (never expose credentials in public web assets)
+  let uriMasked = "postgres://***";
+  try {
+    const u = new URL(dbUrl);
+    if (u.password) u.password = "***";
+    uriMasked = decodeURIComponent(u.toString());
+  } catch {
+    uriMasked = dbUrl.replace(/:([^:@/]+)@/, ":***@");
+  }
+
+  // Export commit history metadata (no snapshot blobs) so the web Collaboration page
+  // shows the exact same masked PostgreSQL URI and version history as the desktop app.
+  const commitRows = await pg`
+    SELECT id, message, author_name, author_staff_id, created_at, parent_id
+    FROM collab_commits
+    ORDER BY created_at DESC
+    LIMIT 50
+  `;
+  const countRow = await pg`SELECT COUNT(*)::int AS n FROM collab_commits`;
+  const totalCommits = Number(countRow?.[0]?.n ?? commitRows.length);
+
+  const meta = {
+    uriMasked,
+    headCommitId: commitId,
+    commitCount: totalCommits,
+    commits: commitRows.map((c) => ({
+      id: String(c.id),
+      message: String(c.message || ""),
+      authorName: c.author_name ? String(c.author_name) : null,
+      authorStaffId: c.author_staff_id ? String(c.author_staff_id) : null,
+      createdAt:
+        c.created_at instanceof Date
+          ? c.created_at.toISOString()
+          : String(c.created_at || ""),
+      parentId: c.parent_id ? String(c.parent_id) : null,
+      isHead: String(c.id) === String(commitId),
+    })),
+  };
+
+  const metaPath = resolve("public/collab-meta.json");
+  writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf8");
+  console.log(
+    `[export-prod-seed] Wrote ${metaPath} (${totalCommits} commit(s), uri=${uriMasked}).`
+  );
 } finally {
   await pg.close();
 }

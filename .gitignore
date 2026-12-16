@@ -11,4 +11,5 @@ node_modules/
 !.releases/github/dev/.gitkeep
 .env
 public/seed.db.gz
+public/collab-meta.json
 public/firebase-config.js

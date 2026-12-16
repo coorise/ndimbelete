@@ -34,6 +34,15 @@
             "value": "no-cache"
           }
         ]
+      },
+      {
+        "source": "/public/collab-meta.json",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
       }
     ]
   }
