@@ -1071,9 +1071,10 @@
       case "collab_probe": {
         const remote = await fetchRemoteSnapshotBytes();
         return {
-          reachable: true,
-          has_head: Boolean(remote),
-          commit_count: remote ? 1 : 0,
+          ok: true,
+          hasHead: Boolean(remote),
+          headCommitId: localStorage.getItem("ndimbelente.web.lastCommit") || (remote ? "seed" : null),
+          commitCount: remote ? 1 : 0,
           message: remote
             ? "Base distante Firebase accessible."
             : "Connecté à Firebase (aucune sauvegarde distante trouvée pour l'instant).",
@@ -1119,21 +1120,21 @@
         const masked = connected ? `firebase://${cfg.projectId}` : null;
         return {
           connected,
-          uri_masked: masked,
-          default_uri_masked: masked,
-          has_default_uri: connected,
-          last_commit_id: localStorage.getItem("ndimbelente.web.lastCommit") || null,
+          uriMasked: masked,
+          defaultUriMasked: masked,
+          hasDefaultUri: connected,
+          lastCommitId: localStorage.getItem("ndimbelente.web.lastCommit") || "seed",
           dirty: false,
-          keep_commits: 50,
-          remote_commit_count: null,
-          remote_head_id: null,
-          pending_remote_push: false,
-          can_push: !isMember,
-          push_role_ids: [],
-          push_staff_ids: [],
-          root_staff_id: null,
-          local_change_count: 0,
-          remote_ahead_count: 0,
+          keepCommits: 50,
+          remoteCommitCount: 1,
+          remoteHeadId: localStorage.getItem("ndimbelente.web.lastCommit") || "seed",
+          pendingRemotePush: false,
+          canPush: !isMember,
+          pushRoleIds: [],
+          pushStaffIds: [],
+          rootStaffId: null,
+          localChangeCount: 0,
+          remoteAheadCount: 0,
         };
       }
 
@@ -1147,15 +1148,16 @@
             fb.fsMod.limit(50)
           );
           const snap = await fb.fsMod.getDocs(q);
-          return snap.docs.map((d) => {
+          return snap.docs.map((d, idx) => {
             const data = d.data();
             return {
-              id: d.id,
-              createdAt: data.createdAt || "",
-              authorName: data.authorName || null,
+              id: data.commitId || d.id,
               message: data.message || "",
-              sizeBytes: Number(data.sizeBytes || 0),
-              isHead: false,
+              authorName: data.authorName || null,
+              authorStaffId: data.authorStaffId || null,
+              createdAt: data.createdAt || "",
+              parentId: data.parentId || null,
+              isHead: idx === 0,
             };
           });
         } catch {
@@ -1209,7 +1211,7 @@
           // Firestore metadata optional
         }
         localStorage.setItem("ndimbelente.web.lastCommit", commitId);
-        return { commitId, sizeBytes: gz.length };
+        return { commitId, cleaned: 0 };
       }
 
       case "list_printers":
