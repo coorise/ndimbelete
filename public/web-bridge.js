@@ -74,7 +74,7 @@
         });
 
   function periodDueBase(monthly) {
-    return (Number(monthly) || 20) * 2;
+    return Number(monthly) || 20;
   }
 
   function composeFullName(last, first) {
@@ -500,27 +500,40 @@
           `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${file}`,
       });
       sqlModule = SQL;
+      const fb = await initFirebase();
       let raw = await idbGet(IDB_KEY);
       let db = raw ? new SQL.Database(new Uint8Array(raw)) : null;
+
+      // Always check Firestore head on startup so cached IndexedDB is never stale.
+      let needRemote = !db;
       if (db) {
         ensureSchemaAndSeed(db);
-        // If a previous visit cached an empty DB (0 staff), automatically load the Firestore snapshot.
         const staffCount = Number(scalar(db, "SELECT COUNT(*) FROM staff") || 0);
         if (staffCount === 0) {
-          const remote = await fetchRemoteSnapshotBytes();
-          if (remote) {
-            db.close();
-            db = new SQL.Database(new Uint8Array(remote));
+          needRemote = true;
+        } else if (fb) {
+          const head = await fetchFirestoreHead(fb);
+          const localCommit = localStorage.getItem("ndimbelente.web.lastCommit");
+          if (head?.headCommitId && head.headCommitId !== localCommit) {
+            needRemote = true;
           }
         }
-      } else {
+      }
+
+      if (needRemote) {
         const remote = await fetchRemoteSnapshotBytes();
-        db = remote ? new SQL.Database(new Uint8Array(remote)) : new SQL.Database();
+        if (remote) {
+          if (db) {
+            try { db.close(); } catch {}
+          }
+          db = new SQL.Database(new Uint8Array(remote));
+        } else if (!db) {
+          db = new SQL.Database();
+        }
       }
       ensureSchemaAndSeed(db);
       dbInstance = db;
       await persistDb();
-      const fb = await initFirebase();
       if (fb) startRealtimeFirestoreSync(fb);
       return db;
     })();
@@ -1156,17 +1169,24 @@
               note: e ? e.note || null : null,
             };
           });
-          const total_paid = Number(meta.total_paid || 0);
+          const total_paid = periodCells.reduce(
+            (sum, c) => sum + (c.amount_paid != null ? Number(c.amount_paid) : 0),
+            0
+          );
           const prior = Number(meta.prior_december_debt || 0);
           const rist = Number(meta.ristourne || 0);
-          const balance = prior + base * periods.length - total_paid - rist;
+          // Match Rust cotisation_engine.rs: Year-end DETTE = last_due - last_paid (respects custom debt cells)
+          const lastCell = periodCells.length > 0 ? periodCells[periodCells.length - 1] : null;
+          const balance = lastCell
+            ? Number(lastCell.amount_due || 0) - Number(lastCell.amount_paid || 0)
+            : prior - rist;
           return {
             member,
             prior_december_debt: prior,
             ristourne: rist,
             periods: periodCells,
             total_paid,
-            december_debt: balance,
+            december_debt: Math.max(0, balance),
             balance,
           };
         });
@@ -1226,7 +1246,7 @@
             if (idx === 0) firstPrior = Number(meta.prior);
             const entries = queryAll(
               db,
-              `SELECT p.period_month, COALESCE(e.amount_paid, 0) AS paid
+              `SELECT p.period_month, COALESCE(e.amount_due, 0) AS due, COALESCE(e.amount_paid, 0) AS paid
                FROM contribution_periods p
                LEFT JOIN member_period_entries e ON e.period_id = p.id AND e.member_id = ?
                WHERE p.year_id = ? ORDER BY p.period_month`,
@@ -1235,16 +1255,13 @@
             const scoped = monthScope
               ? entries.filter((e) => months.includes(e.period_month))
               : entries;
-            const paidY = monthScope
-              ? scoped.reduce((a, b) => a + Number(b.paid), 0)
-              : Number(meta.paid);
+            const paidY = scoped.reduce((a, b) => a + Number(b.paid), 0);
             const paidP = scoped.filter((e) => Number(e.paid) > 0.001).length;
             const totalP = scoped.length;
-            const bal =
-              Number(meta.prior) +
-              yp.base * Math.max(1, yp.periods.length) -
-              Number(meta.paid) -
-              Number(meta.rist);
+            const lastE = entries.length > 0 ? entries[entries.length - 1] : null;
+            const bal = lastE
+              ? Number(lastE.due) - Number(lastE.paid)
+              : Number(meta.prior) - Number(meta.rist);
             sumPaid += paidY;
             sumPaidP += paidP;
             sumTotalP += totalP;
