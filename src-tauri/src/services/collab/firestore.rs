@@ -110,6 +110,130 @@ fn get_str_array(fields: &Value, key: &str) -> Vec<String> {
 }
 
 #[derive(Debug, Clone)]
+pub struct FirestoreLiveMeta {
+    pub revision_id: String,
+    pub updated_at: String,
+    pub updated_by: Option<String>,
+    pub chunk_count: i64,
+}
+
+pub fn get_live_meta(uri: &str) -> Result<Option<FirestoreLiveMeta>> {
+    let project = project_from_uri(uri);
+    let client = http_client()?;
+    let res = client
+        .get(doc_url(&project, "collab_live/state"))
+        .send()
+        .context("Lecture collab_live/state échouée")?;
+    if res.status().as_u16() == 404 {
+        return Ok(None);
+    }
+    if !res.status().is_success() {
+        return Ok(None);
+    }
+    let doc: Value = res.json()?;
+    let Some(fields) = doc.get("fields") else {
+        return Ok(None);
+    };
+    let Some(revision_id) = get_str(fields, "revisionId") else {
+        return Ok(None);
+    };
+    Ok(Some(FirestoreLiveMeta {
+        revision_id,
+        updated_at: get_str(fields, "updatedAt").unwrap_or_default(),
+        updated_by: get_str(fields, "updatedBy"),
+        chunk_count: get_int(fields, "chunkCount").unwrap_or(0),
+    }))
+}
+
+pub fn download_live_snapshot(uri: &str) -> Result<Option<(String, Vec<u8>)>> {
+    let Some(meta) = get_live_meta(uri)? else {
+        return Ok(None);
+    };
+    if meta.chunk_count <= 0 {
+        return Ok(None);
+    }
+    let project = project_from_uri(uri);
+    let client = http_client()?;
+    let mut b64 = String::new();
+    for i in 0..meta.chunk_count {
+        let chunk_path = format!("collab_live/state/chunks/{i}");
+        let cres = client
+            .get(doc_url(&project, &chunk_path))
+            .send()
+            .with_context(|| format!("Téléchargement chunk live {i} échoué"))?;
+        if !cres.status().is_success() {
+            return Err(anyhow!("Chunk live {i} manquant ({})", cres.status()));
+        }
+        let cdoc: Value = cres.json()?;
+        if let Some(part) = cdoc.get("fields").and_then(|f| get_str(f, "data")) {
+            b64.push_str(&part);
+        }
+    }
+    let bytes = B64
+        .decode(b64.as_bytes())
+        .context("Décodage base64 du snapshot live échoué")?;
+    Ok(Some((meta.revision_id, bytes)))
+}
+
+pub fn push_live_snapshot(
+    uri: &str,
+    revision_id: &str,
+    snapshot_gz: &[u8],
+    author_name: Option<&str>,
+) -> Result<()> {
+    let project = project_from_uri(uri);
+    let client = http_client()?;
+    let b64 = B64.encode(snapshot_gz);
+    let bytes = b64.as_bytes();
+    let chunk_count = ((bytes.len() + CHUNK_SIZE - 1) / CHUNK_SIZE).max(1);
+
+    for i in 0..chunk_count {
+        let start = i * CHUNK_SIZE;
+        let end = ((i + 1) * CHUNK_SIZE).min(bytes.len());
+        let slice = std::str::from_utf8(&bytes[start..end]).unwrap_or("");
+        let chunk_path = format!("collab_live/state/chunks/{i}");
+        let payload = json!({
+            "fields": {
+                "index": { "integerValue": i.to_string() },
+                "data": { "stringValue": slice }
+            }
+        });
+        let res = client
+            .patch(doc_url(&project, &chunk_path))
+            .json(&payload)
+            .send()
+            .with_context(|| format!("Envoi chunk live {i} échoué"))?;
+        if !res.status().is_success() {
+            let code = res.status();
+            let body = res.text().unwrap_or_default();
+            return Err(anyhow!("Firestore live chunk {i} erreur ({code}): {body}"));
+        }
+    }
+
+    let updated_at = chrono::Utc::now().to_rfc3339();
+    let state_payload = json!({
+        "fields": {
+            "revisionId": { "stringValue": revision_id },
+            "updatedAt": { "stringValue": updated_at },
+            "updatedBy": { "stringValue": author_name.unwrap_or("") },
+            "chunkCount": { "integerValue": chunk_count.to_string() },
+            "sizeBytes": { "integerValue": snapshot_gz.len().to_string() }
+        }
+    });
+    let res = client
+        .patch(doc_url(&project, "collab_live/state"))
+        .json(&state_payload)
+        .send()
+        .context("Mise à jour collab_live/state échouée")?;
+    if !res.status().is_success() {
+        let code = res.status();
+        let body = res.text().unwrap_or_default();
+        return Err(anyhow!("Firestore live state erreur ({code}): {body}"));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
 pub struct FirestoreHead {
     pub head_commit_id: Option<String>,
     pub commit_count: i64,

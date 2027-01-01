@@ -236,10 +236,54 @@
     return isGzip ? await gunzip(gzBytes) : gzBytes;
   }
 
+  async function fetchFirestoreLiveMeta(fb) {
+    if (!fb) return null;
+    try {
+      const snap = await fb.fsMod.getDoc(fb.fsMod.doc(fb.db, "collab_live", "state"));
+      return snap.exists() ? snap.data() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function fetchFirestoreLiveSnapshot(fb) {
+    if (!fb) return null;
+    const meta = await fetchFirestoreLiveMeta(fb);
+    if (!meta || !meta.revisionId) return null;
+    const chunkCount = Number(meta.chunkCount || 0);
+    if (chunkCount <= 0) return null;
+    const chunkPromises = [];
+    for (let i = 0; i < chunkCount; i++) {
+      chunkPromises.push(
+        fb.fsMod.getDoc(fb.fsMod.doc(fb.db, "collab_live", "state", "chunks", String(i)))
+      );
+    }
+    const chunkSnaps = await Promise.all(chunkPromises);
+    let b64 = "";
+    for (const cs of chunkSnaps) {
+      if (!cs.exists()) return null;
+      b64 += cs.data().data || "";
+    }
+    const gzBytes = base64ToBytes(b64);
+    const isGzip = gzBytes.length >= 2 && gzBytes[0] === 0x1f && gzBytes[1] === 0x8b;
+    const bytes = isGzip ? await gunzip(gzBytes) : gzBytes;
+    return { revisionId: meta.revisionId, bytes };
+  }
+
   async function fetchRemoteSnapshotBytes() {
-    // 1. Primary: Cloud Firestore (`collab_meta/head` -> `collab_commits/{headId}/chunks/*`)
     const fb = await initFirebase();
     if (fb) {
+      // 1. Primary: Real-time live state (`collab_live/state`)
+      try {
+        const live = await fetchFirestoreLiveSnapshot(fb);
+        if (live?.bytes) {
+          localStorage.setItem("ndimbelente.web.lastLiveRev", live.revisionId);
+          return live.bytes;
+        }
+      } catch (e) {
+        console.warn("[web-bridge] Firestore live fetch failed:", e);
+      }
+      // 2. Fallback: Latest backup commit (`collab_meta/head`)
       try {
         const head = await fetchFirestoreHead(fb);
         if (head?.headCommitId) {
@@ -250,10 +294,10 @@
           }
         }
       } catch (e) {
-        console.warn("[web-bridge] Firestore snapshot fetch failed:", e);
+        console.warn("[web-bridge] Firestore head snapshot fetch failed:", e);
       }
     }
-    // 2. Fallback: static `/public/seed.db.gz` if present
+    // 3. Fallback: static `/public/seed.db.gz` if present
     try {
       const res = await fetch("/public/seed.db.gz", { cache: "no-store" });
       if (res.ok) {
@@ -287,42 +331,98 @@
   function startRealtimeFirestoreSync(fb) {
     if (!fb || realtimeUnsub) return;
     try {
-      const headRef = fb.fsMod.doc(fb.db, "collab_meta", "head");
-      realtimeUnsub = fb.fsMod.onSnapshot(
-        headRef,
+      const liveRef = fb.fsMod.doc(fb.db, "collab_live", "state");
+      const unsubLive = fb.fsMod.onSnapshot(
+        liveRef,
         async (snap) => {
           if (!snap.exists()) return;
-          const head = snap.data();
-          remoteHeadMeta = head;
-          const remoteId = head.headCommitId;
-          const localId = localStorage.getItem("ndimbelente.web.lastCommit");
+          const live = snap.data();
+          const remoteRev = live.revisionId;
+          const localRev = localStorage.getItem("ndimbelente.web.lastLiveRev");
           if (
-            remoteId &&
-            remoteId !== localId &&
-            remoteId !== lastPushedCommitId &&
+            remoteRev &&
+            remoteRev !== localRev &&
+            remoteRev !== lastPushedCommitId &&
             !pushInFlight
           ) {
             try {
-              const rawBytes = await fetchFirestoreCommitSnapshot(fb, remoteId);
-              if (rawBytes) {
-                await applyRemoteSnapshotBytes(rawBytes, remoteId);
+              const res = await fetchFirestoreLiveSnapshot(fb);
+              if (res?.bytes) {
+                await applyRemoteSnapshotBytes(res.bytes, null);
+                localStorage.setItem("ndimbelente.web.lastLiveRev", res.revisionId);
                 emitTauriEvent("collab://remote-push", {
-                  commitId: remoteId,
-                  updatedBy: head.updatedBy || "",
+                  revisionId: res.revisionId,
+                  updatedBy: live.updatedBy || "",
                   autoSynced: true,
                 });
               }
             } catch (e) {
-              console.warn("[web-bridge] Auto-pull failed:", e);
+              console.warn("[web-bridge] Live auto-pull failed:", e);
             }
           }
         },
         (err) => {
-          console.warn("[web-bridge] Realtime listener error:", err);
+          console.warn("[web-bridge] Realtime live listener error:", err);
         }
       );
+      const headRef = fb.fsMod.doc(fb.db, "collab_meta", "head");
+      const unsubHead = fb.fsMod.onSnapshot(headRef, (snap) => {
+        if (snap.exists()) remoteHeadMeta = snap.data();
+      });
+      realtimeUnsub = () => {
+        unsubLive();
+        unsubHead();
+      };
     } catch (e) {
       console.warn("[web-bridge] Could not start realtime listener:", e);
+    }
+  }
+
+  async function pushFirestoreLive() {
+    if (currentMemberId()) return;
+    const fb = await initFirebase();
+    if (!fb || !dbInstance) return;
+
+    pushInFlight = true;
+    try {
+      const staffId = getSessionRaw();
+      let authorName = "Web";
+      if (staffId && !staffId.startsWith(MEMBER_PREFIX)) {
+        const sRow = queryOne(dbInstance, "SELECT full_name FROM staff WHERE id = ?", [staffId]);
+        if (sRow?.full_name) authorName = String(sRow.full_name);
+      }
+      const gz = await gzip(dbInstance.export());
+      const b64 = bytesToBase64(gz);
+      const chunkCount = Math.max(1, Math.ceil(b64.length / CHUNK_SIZE));
+      const revId = uuid();
+      const updatedAt = new Date().toISOString();
+      lastPushedCommitId = revId;
+
+      const chunkWrites = [];
+      for (let i = 0; i < chunkCount; i++) {
+        const slice = b64.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+        chunkWrites.push(
+          fb.fsMod.setDoc(
+            fb.fsMod.doc(fb.db, "collab_live", "state", "chunks", String(i)),
+            { index: i, data: slice }
+          )
+        );
+      }
+      await Promise.all(chunkWrites);
+
+      await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "collab_live", "state"), {
+        revisionId: revId,
+        updatedAt,
+        updatedBy: authorName,
+        chunkCount,
+        sizeBytes: gz.length,
+      });
+
+      localStorage.setItem("ndimbelente.web.lastLiveRev", revId);
+      localDirty = false;
+      localChangeCount = 0;
+    } finally {
+      pushInFlight = false;
     }
   }
 
@@ -411,7 +511,7 @@
     }
   }
 
-  function scheduleAutoPush(reason) {
+  function scheduleAutoPush(_reason) {
     if (currentMemberId()) return;
     localDirty = true;
     localChangeCount += 1;
@@ -420,11 +520,11 @@
       autoPushTimer = null;
       if (!localDirty || pushInFlight || currentMemberId()) return;
       try {
-        await pushFirestoreCommit(reason || "Synchronisation automatique");
+        await pushFirestoreLive();
       } catch (e) {
-        console.warn("[web-bridge] Auto-push deferred (will retry):", e);
+        console.warn("[web-bridge] Live sync deferred (will retry):", e);
       }
-    }, 1500);
+    }, 1000);
   }
 
   window.addEventListener("online", () => {
@@ -513,10 +613,16 @@
         if (staffCount === 0) {
           needRemote = true;
         } else if (fb) {
-          const head = await fetchFirestoreHead(fb);
-          const localCommit = localStorage.getItem("ndimbelente.web.lastCommit");
-          if (head?.headCommitId && head.headCommitId !== localCommit) {
+          const liveMeta = await fetchFirestoreLiveMeta(fb);
+          const localRev = localStorage.getItem("ndimbelente.web.lastLiveRev");
+          if (liveMeta?.revisionId && liveMeta.revisionId !== localRev) {
             needRemote = true;
+          } else {
+            const head = await fetchFirestoreHead(fb);
+            const localCommit = localStorage.getItem("ndimbelente.web.lastCommit");
+            if (!liveMeta && head?.headCommitId && head.headCommitId !== localCommit) {
+              needRemote = true;
+            }
           }
         }
       }
@@ -1904,13 +2010,13 @@
       }
 
       case "get_app_version_info":
-        return { version: "0.1.21", channel: "web" };
+        return { version: "0.1.22", channel: "web" };
 
       case "check_for_update":
         return {
           available: false,
-          currentVersion: "0.1.21",
-          latestVersion: "0.1.21",
+          currentVersion: "0.1.22",
+          latestVersion: "0.1.22",
           channel: "web",
           releaseUrl: null,
           downloadUrl: null,

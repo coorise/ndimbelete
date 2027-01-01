@@ -154,22 +154,6 @@ pub fn create_regulation(
 
     crate::commands::note(&state, &conn, "regulations", "create", format!("Règlement créé : {title}"));
 
-    // Best-effort background auto-push to Firestore when connected
-    let snap = crate::services::collab::make_snapshot_bytes(&conn).ok();
-    let msg = format!("Règlement créé : {title}");
-    let staff_id = state.session_staff_id.lock().clone();
-    let author_bg = author.clone();
-    if let Some(bytes) = snap {
-        std::thread::spawn(move || {
-            let _ = crate::services::collab::auto_push_snapshot_bytes(
-                bytes,
-                msg,
-                author_bg,
-                staff_id,
-            );
-        });
-    }
-
     Ok(Regulation {
         id,
         title,
@@ -239,21 +223,6 @@ pub fn update_regulation(
 
     crate::commands::note(&state, &conn, "regulations", "update", format!("Règlement mis à jour : {title}"));
 
-    let snap = crate::services::collab::make_snapshot_bytes(&conn).ok();
-    let msg = format!("Règlement mis à jour : {title}");
-    let staff_id = state.session_staff_id.lock().clone();
-    let author_bg = author.clone();
-    if let Some(bytes) = snap {
-        std::thread::spawn(move || {
-            let _ = crate::services::collab::auto_push_snapshot_bytes(
-                bytes,
-                msg,
-                author_bg,
-                staff_id,
-            );
-        });
-    }
-
     conn.query_row(
         "SELECT id, title, category, content_html, version, is_published, updated_by, created_at, updated_at
          FROM regulations WHERE id = ?1",
@@ -273,20 +242,6 @@ pub fn delete_regulation(state: State<'_, AppState>, id: String) -> Result<(), S
     conn.execute("DELETE FROM regulations WHERE id = ?1", [&id])
         .map_err(|e| e.to_string())?;
     crate::commands::note(&state, &conn, "regulations", "delete", format!("Règlement supprimé ({id})"));
-
-    let snap = crate::services::collab::make_snapshot_bytes(&conn).ok();
-    let staff_id = state.session_staff_id.lock().clone();
-    let author_bg = current_author_name(&conn, &state);
-    if let Some(bytes) = snap {
-        std::thread::spawn(move || {
-            let _ = crate::services::collab::auto_push_snapshot_bytes(
-                bytes,
-                "Règlement supprimé".to_string(),
-                author_bg,
-                staff_id,
-            );
-        });
-    }
     Ok(())
 }
 

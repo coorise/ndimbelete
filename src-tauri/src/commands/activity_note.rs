@@ -24,4 +24,9 @@ pub(crate) fn note(
         action,
         summary.as_ref(),
     );
+
+    // Real-time live sync to Firebase Firestore (no manual commit needed)
+    if let Ok(bytes) = crate::services::collab::make_snapshot_bytes(conn) {
+        crate::services::collab::schedule_live_push(bytes, name);
+    }
 }

@@ -15,9 +15,9 @@ pub use listen::{set_app_handle, start_listener};
 pub use remote::{probe_remote, RemoteProbe};
 pub use snapshot::make_snapshot_bytes;
 pub use sync::{
-    auto_push_snapshot_bytes, cleanup_old_commits, clear_remote_database,
-    connect_and_pull_if_needed, connect_remote, default_uri_for_ui, disconnect, list_commits,
-    mask_uri, pull_head, push_snapshot, rollback_to_commit, status, CollabCommitInfo,
+    cleanup_old_commits, clear_remote_database, connect_and_pull_if_needed, connect_remote,
+    default_uri_for_ui, disconnect, list_commits, mask_uri, pull_head, pull_live_if_newer,
+    push_snapshot, rollback_to_commit, schedule_live_push, status, CollabCommitInfo,
     CollabConnectResult, CollabStatus, PushResult,
 };
 

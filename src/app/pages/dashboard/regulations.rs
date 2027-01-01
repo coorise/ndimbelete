@@ -56,6 +56,9 @@ pub fn RegulationsPage() -> impl IntoView {
     let form_published = RwSignal::new(true);
     let form_html = RwSignal::new(String::new());
     let editor_ref = NodeRef::<leptos::html::Div>::new();
+    let ctx_menu = RwSignal::new(Option::<(i32, i32)>::None);
+    let text_color = RwSignal::new("#111827".to_string());
+    let bg_color = RwSignal::new("#fef08a".to_string());
 
     let delete_target = RwSignal::new(Option::<Regulation>::None);
 
@@ -581,8 +584,45 @@ pub fn RegulationsPage() -> impl IntoView {
                         </div>
                     </div>
 
-                    // Microsoft Word / Docs-style Formatting Ribbon
-                    <div class="sticky top-16 z-20 flex flex-wrap items-center gap-1 rounded-2xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2 shadow-sm">
+                    // Microsoft Word / Docs-style Formatting Ribbon (sticky flush to top-0)
+                    <div class="sticky top-0 z-30 flex flex-wrap items-center gap-1 rounded-2xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2 shadow-md">
+                        <select
+                            class="h-8 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 text-xs font-medium text-[var(--fg)]"
+                            title="Police"
+                            on:change=move |ev| {
+                                let v = event_target_value(&ev);
+                                if !v.is_empty() {
+                                    exec_editor_cmd("fontName", Some(&v));
+                                }
+                            }
+                        >
+                            <option value="Segoe UI, Arial, sans-serif">"Sans-serif"</option>
+                            <option value="Arial, sans-serif">"Arial"</option>
+                            <option value="Georgia, serif">"Georgia"</option>
+                            <option value="Times New Roman, serif">"Times New Roman"</option>
+                            <option value="Verdana, sans-serif">"Verdana"</option>
+                            <option value="Courier New, monospace">"Courier New"</option>
+                        </select>
+                        <select
+                            class="h-8 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 text-xs font-medium text-[var(--fg)]"
+                            title="Taille du texte"
+                            on:change=move |ev| {
+                                let v = event_target_value(&ev);
+                                if !v.is_empty() {
+                                    exec_editor_cmd("fontSize", Some(&v));
+                                }
+                            }
+                        >
+                            <option value="">"Taille"</option>
+                            <option value="1">"10 pt"</option>
+                            <option value="2">"12 pt"</option>
+                            <option value="3">"14 pt (Normal)"</option>
+                            <option value="4">"16 pt"</option>
+                            <option value="5">"18 pt"</option>
+                            <option value="6">"24 pt"</option>
+                            <option value="7">"32 pt"</option>
+                        </select>
+                        <span class="mx-1 h-5 w-px bg-[var(--border)]"></span>
                         <button type="button" class=toolbar_btn title="Titre 1" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("formatBlock", Some("H1")); }>"H1"</button>
                         <button type="button" class=toolbar_btn title="Titre 2" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("formatBlock", Some("H2")); }>"H2"</button>
                         <button type="button" class=toolbar_btn title="Titre 3" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("formatBlock", Some("H3")); }>"H3"</button>
@@ -592,6 +632,35 @@ pub fn RegulationsPage() -> impl IntoView {
                         <button type="button" class=toolbar_btn title="Italique (Ctrl+I)" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("italic", None); }><i>"I"</i></button>
                         <button type="button" class=toolbar_btn title="Souligné (Ctrl+U)" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("underline", None); }><u>"U"</u></button>
                         <button type="button" class=toolbar_btn title="Barré" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("strikeThrough", None); }><s>"S"</s></button>
+                        <button type="button" class=toolbar_btn title="Exposant" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("superscript", None); }>"x²"</button>
+                        <button type="button" class=toolbar_btn title="Indice" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("subscript", None); }>"x₂"</button>
+                        <span class="mx-1 h-5 w-px bg-[var(--border)]"></span>
+                        <label class="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-transparent px-1.5 text-xs font-bold hover:border-[var(--border)] hover:bg-[color-mix(in_srgb,var(--fg)_8%,transparent)]" title="Couleur du texte">
+                            <span style=move || format!("border-bottom: 3px solid {}", text_color.get())>"A"</span>
+                            <input
+                                type="color"
+                                class="h-5 w-5 cursor-pointer border-0 bg-transparent p-0"
+                                prop:value=move || text_color.get()
+                                on:input=move |ev| {
+                                    let c = event_target_value(&ev);
+                                    text_color.set(c.clone());
+                                    exec_editor_cmd("foreColor", Some(&c));
+                                }
+                            />
+                        </label>
+                        <label class="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-transparent px-1.5 text-xs font-bold hover:border-[var(--border)] hover:bg-[color-mix(in_srgb,var(--fg)_8%,transparent)]" title="Surligner">
+                            <span style=move || format!("background:{};padding:0 3px;border-radius:3px;color:#111", bg_color.get())>"ab"</span>
+                            <input
+                                type="color"
+                                class="h-5 w-5 cursor-pointer border-0 bg-transparent p-0"
+                                prop:value=move || bg_color.get()
+                                on:input=move |ev| {
+                                    let c = event_target_value(&ev);
+                                    bg_color.set(c.clone());
+                                    exec_editor_cmd("hiliteColor", Some(&c));
+                                }
+                            />
+                        </label>
                         <span class="mx-1 h-5 w-px bg-[var(--border)]"></span>
                         <button type="button" class=toolbar_btn title="Aligner à gauche" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("justifyLeft", None); }>"⫷"</button>
                         <button type="button" class=toolbar_btn title="Centrer" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("justifyCenter", None); }>"≡"</button>
@@ -602,19 +671,57 @@ pub fn RegulationsPage() -> impl IntoView {
                         <button type="button" class=toolbar_btn title="Liste numérotée" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("insertOrderedList", None); }>"1. Liste"</button>
                         <button type="button" class=toolbar_btn title="Retrait +" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("indent", None); }>"⇥"</button>
                         <button type="button" class=toolbar_btn title="Retrait -" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("outdent", None); }>"⇤"</button>
+                        <button type="button" class=toolbar_btn title="Citation" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("formatBlock", Some("BLOCKQUOTE")); }>"❝"</button>
+                        <button
+                            type="button"
+                            class=toolbar_btn
+                            title="Insérer un tableau 3×2"
+                            on:mousedown=move |ev| {
+                                ev.prevent_default();
+                                exec_editor_cmd(
+                                    "insertHTML",
+                                    Some("<table style=\"width:100%;border-collapse:collapse;margin:12px 0\"><tr><th style=\"border:1px solid #cbd5e1;padding:6px;background:#f8fafc\">Colonne 1</th><th style=\"border:1px solid #cbd5e1;padding:6px;background:#f8fafc\">Colonne 2</th><th style=\"border:1px solid #cbd5e1;padding:6px;background:#f8fafc\">Colonne 3</th></tr><tr><td style=\"border:1px solid #cbd5e1;padding:6px\">…</td><td style=\"border:1px solid #cbd5e1;padding:6px\">…</td><td style=\"border:1px solid #cbd5e1;padding:6px\">…</td></tr></table><p><br></p>"),
+                                );
+                            }
+                        >
+                            "⊞ Tableau"
+                        </button>
                         <button type="button" class=toolbar_btn title="Ligne horizontale" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("insertHorizontalRule", None); }>"―"</button>
                         <span class="mx-1 h-5 w-px bg-[var(--border)]"></span>
-                        <button type="button" class=toolbar_btn title="Annuler" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("undo", None); }>"↶"</button>
-                        <button type="button" class=toolbar_btn title="Rétablir" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("redo", None); }>"↷"</button>
+                        <button type="button" class=toolbar_btn title="Annuler (Ctrl+Z)" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("undo", None); }>"↶"</button>
+                        <button type="button" class=toolbar_btn title="Rétablir (Ctrl+Y)" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("redo", None); }>"↷"</button>
                         <button type="button" class=toolbar_btn title="Effacer la mise en forme" on:mousedown=move |ev| { ev.prevent_default(); exec_editor_cmd("removeFormat", None); }>"Tx"</button>
+                        <button
+                            type="button"
+                            class="ml-auto inline-flex h-8 items-center gap-1 rounded-lg bg-[var(--brand)] px-3 text-xs font-semibold text-white hover:brightness-110"
+                            on:click=move |_| {
+                                if !busy.get_untracked() {
+                                    do_save();
+                                }
+                            }
+                        >
+                            {move || if busy.get() { "…" } else { "💾 Enregistrer" }}
+                        </button>
                     </div>
 
-                    // Centered A4 Word/Docs paper workspace
-                    <div class="rounded-2xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--fg)_4%,transparent)] p-4 sm:p-8">
+                    // Centered A4 Word/Docs paper workspace (with Word-style right-click context menu)
+                    <div
+                        class="rounded-2xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--fg)_4%,transparent)] p-4 sm:p-8"
+                        on:click=move |_| ctx_menu.set(None)
+                    >
                         <div
                             node_ref=editor_ref
                             contenteditable="true"
-                            class="mx-auto min-h-[540px] max-w-[210mm] rounded-xl border border-zinc-200 bg-white p-6 text-[15px] leading-relaxed text-zinc-900 shadow-lg focus:outline-none focus:ring-2 focus:ring-[var(--brand)] sm:p-12 [&_h1]:mt-4 [&_h1]:text-2xl [&_h1]:font-bold [&_h2]:mt-3 [&_h2]:text-xl [&_h2]:font-bold [&_h3]:mt-2 [&_h3]:text-lg [&_h3]:font-semibold [&_ol]:list-decimal [&_ol]:pl-6 [&_ul]:list-disc [&_ul]:pl-6"
+                            class="mx-auto min-h-[540px] max-w-[210mm] rounded-xl border border-zinc-200 bg-white p-6 text-[15px] leading-relaxed text-zinc-900 shadow-lg focus:outline-none focus:ring-2 focus:ring-[var(--brand)] sm:p-12 [&_blockquote]:border-l-4 [&_blockquote]:border-[var(--brand)] [&_blockquote]:pl-4 [&_blockquote]:italic [&_h1]:mt-4 [&_h1]:text-2xl [&_h1]:font-bold [&_h2]:mt-3 [&_h2]:text-xl [&_h2]:font-bold [&_h3]:mt-2 [&_h3]:text-lg [&_h3]:font-semibold [&_ol]:list-decimal [&_ol]:pl-6 [&_ul]:list-disc [&_ul]:pl-6"
+                            on:contextmenu=move |ev: web_sys::MouseEvent| {
+                                ev.prevent_default();
+                                ctx_menu.set(Some((ev.client_x(), ev.client_y())));
+                            }
+                            on:keydown=move |ev: web_sys::KeyboardEvent| {
+                                if ev.key() == "Escape" {
+                                    ctx_menu.set(None);
+                                }
+                            }
                             on:input=move |_| {
                                 if let Some(el) = editor_ref.get_untracked() {
                                     form_html.set(el.inner_html());
@@ -622,6 +729,39 @@ pub fn RegulationsPage() -> impl IntoView {
                             }
                         />
                     </div>
+
+                    // Floating Word-style right-click context menu
+                    <Show when=move || ctx_menu.get().is_some()>
+                        {move || {
+                            let (x, y) = ctx_menu.get().unwrap_or((100, 100));
+                            let style_pos = format!("left: {}px; top: {}px;", x.max(8), y.max(8));
+                            let menu_item = "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[var(--fg)] hover:bg-[color-mix(in_srgb,var(--fg)_8%,transparent)]";
+                            view! {
+                                <div
+                                    class="fixed z-50 w-52 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-1.5 shadow-2xl"
+                                    style=style_pos
+                                    on:mousedown=move |ev| ev.prevent_default()
+                                >
+                                    <div class="mb-1 flex items-center justify-between gap-1 border-b border-[var(--border)] pb-1.5">
+                                        <button type="button" class=toolbar_btn title="Gras" on:click=move |_| { exec_editor_cmd("bold", None); ctx_menu.set(None); }><b>"B"</b></button>
+                                        <button type="button" class=toolbar_btn title="Italique" on:click=move |_| { exec_editor_cmd("italic", None); ctx_menu.set(None); }><i>"I"</i></button>
+                                        <button type="button" class=toolbar_btn title="Souligné" on:click=move |_| { exec_editor_cmd("underline", None); ctx_menu.set(None); }><u>"U"</u></button>
+                                        <button type="button" class=toolbar_btn title="Barré" on:click=move |_| { exec_editor_cmd("strikeThrough", None); ctx_menu.set(None); }><s>"S"</s></button>
+                                        <button type="button" class=toolbar_btn title="Surligner" on:click=move |_| { exec_editor_cmd("hiliteColor", Some(&bg_color.get_untracked())); ctx_menu.set(None); }>"🖍"</button>
+                                    </div>
+                                    <button type="button" class=menu_item on:click=move |_| { exec_editor_cmd("cut", None); ctx_menu.set(None); }>"✂ Couper"</button>
+                                    <button type="button" class=menu_item on:click=move |_| { exec_editor_cmd("copy", None); ctx_menu.set(None); }>"📋 Copier"</button>
+                                    <div class="my-1 h-px bg-[var(--border)]"></div>
+                                    <button type="button" class=menu_item on:click=move |_| { exec_editor_cmd("insertUnorderedList", None); ctx_menu.set(None); }>"• Liste à puces"</button>
+                                    <button type="button" class=menu_item on:click=move |_| { exec_editor_cmd("insertOrderedList", None); ctx_menu.set(None); }>"1. Liste numérotée"</button>
+                                    <button type="button" class=menu_item on:click=move |_| { exec_editor_cmd("justifyCenter", None); ctx_menu.set(None); }>"≡ Centrer"</button>
+                                    <button type="button" class=menu_item on:click=move |_| { exec_editor_cmd("justifyFull", None); ctx_menu.set(None); }>"▤ Justifier"</button>
+                                    <div class="my-1 h-px bg-[var(--border)]"></div>
+                                    <button type="button" class=menu_item on:click=move |_| { exec_editor_cmd("removeFormat", None); ctx_menu.set(None); }>"Tx Effacer la mise en forme"</button>
+                                </div>
+                            }
+                        }}
+                    </Show>
                 </div>
             </Show>
 

@@ -2,6 +2,26 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    // Real-time live database state (auto-synced on every mutation, separate from manual backup commits)
+    match /collab_live/state {
+      allow read: if true;
+      allow write: if request.resource.data.keys().hasAll(['revisionId', 'updatedAt', 'chunkCount'])
+        && request.resource.data.revisionId is string
+        && request.resource.data.updatedAt is string
+        && request.resource.data.chunkCount is int
+        && request.resource.data.chunkCount >= 1
+        && request.resource.data.chunkCount <= 100;
+
+      match /chunks/{chunkIndex} {
+        allow read: if true;
+        allow write: if request.resource.data.keys().hasAll(['index', 'data'])
+          && request.resource.data.index is int
+          && request.resource.data.data is string
+          && request.resource.data.data.size() <= 700000;
+        allow delete: if true;
+      }
+    }
+
     // Sync metadata pointer (single document: collab_meta/head)
     match /collab_meta/head {
       allow read: if true;
