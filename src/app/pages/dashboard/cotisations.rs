@@ -169,6 +169,9 @@ pub fn CotisationsPage() -> impl IntoView {
     let can_write = auth.can("cotisations:write");
     let can_import = auth.can("excel:import");
     let can_export = auth.can("excel:export");
+    let is_member = Signal::derive(move || {
+        auth.session.get().map(|s| s.is_member()).unwrap_or(false)
+    });
     let year = RwSignal::new(chrono::Local::now().year());
     let grid = RwSignal::new(Option::<YearGrid>::None);
     let monthly = RwSignal::new(String::new());
@@ -714,52 +717,55 @@ pub fn CotisationsPage() -> impl IntoView {
                     class="w-52"
                     empty_label="Toute l'année"
                 />
-                <div class="relative w-52 max-w-full shrink-0">
-                    <Input
-                        label="Recherche"
-                        placeholder="N° carte ou nom…"
-                        value=search.into()
-                        on_input=Callback::new(move |v| {
-                            search.set(v);
-                            reset_lazy_window();
-                        })
-                        class="w-full pr-10"
-                    />
-                    <Show when=move || !search.get().is_empty()>
-                        <button
-                            type="button"
-                            class="absolute bottom-2 right-2 rounded-lg px-2 py-1 text-sm font-semibold text-[var(--muted)] hover:bg-[color-mix(in_srgb,var(--fg)_8%,transparent)] hover:text-[var(--fg)]"
-                            title="Effacer"
-                            on:click=move |_| {
-                                search.set(String::new());
+                <Show when=move || !is_member.get()>
+                    <div class="relative w-52 max-w-full shrink-0">
+                        <Input
+                            label="Recherche"
+                            placeholder="N° carte ou nom…"
+                            value=search.into()
+                            on_input=Callback::new(move |v| {
+                                search.set(v);
                                 reset_lazy_window();
+                            })
+                            class="w-full pr-10"
+                        />
+                        <Show when=move || !search.get().is_empty()>
+                            <button
+                                type="button"
+                                class="absolute bottom-2 right-2 rounded-lg px-2 py-1 text-sm font-semibold text-[var(--muted)] hover:bg-[color-mix(in_srgb,var(--fg)_8%,transparent)] hover:text-[var(--fg)]"
+                                title="Effacer"
+                                on:click=move |_| {
+                                    search.set(String::new());
+                                    reset_lazy_window();
+                                }
+                            >
+                                "✕"
+                            </button>
+                        </Show>
+                    </div>
+                    <button
+                        type="button"
+                        class=move || {
+                            if advanced_open.get() {
+                                "tap-target rounded-xl bg-[color-mix(in_srgb,var(--brand)_16%,transparent)] px-4 py-2 text-sm font-semibold"
+                            } else {
+                                "tap-target rounded-xl border border-[var(--border)] px-4 py-2 text-sm font-semibold"
                             }
-                        >
-                            "✕"
-                        </button>
-                    </Show>
-                </div>
-                <button
-                    type="button"
-                    class=move || {
-                        if advanced_open.get() {
-                            "tap-target rounded-xl bg-[color-mix(in_srgb,var(--brand)_16%,transparent)] px-4 py-2 text-sm font-semibold"
-                        } else {
-                            "tap-target rounded-xl border border-[var(--border)] px-4 py-2 text-sm font-semibold"
                         }
-                    }
-                    on:click=move |_| advanced_open.update(|v| *v = !*v)
-                >
-                    {move || {
-                        if advanced_open.get() {
-                            "▾ Avancé"
-                        } else {
-                            "▸ Avancé"
-                        }
-                    }}
-                </button>
+                        on:click=move |_| advanced_open.update(|v| *v = !*v)
+                    >
+                        {move || {
+                            if advanced_open.get() {
+                                "▾ Avancé"
+                            } else {
+                                "▸ Avancé"
+                            }
+                        }}
+                    </button>
+                </Show>
             </div>
 
+            <Show when=move || !is_member.get()>
             <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center gap-3">
                     <div class="flex rounded-xl border border-[var(--border)] p-1">
@@ -810,8 +816,9 @@ pub fn CotisationsPage() -> impl IntoView {
                     </Show>
                 </div>
             </div>
+            </Show>
 
-            <Show when=move || advanced_open.get()>
+            <Show when=move || !is_member.get() && advanced_open.get()>
                 <div class="flex shrink-0 flex-col gap-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[var(--shadow)]">
                     <div class="flex flex-wrap items-end gap-4">
                         <div class="flex flex-col gap-1">
@@ -1126,7 +1133,179 @@ pub fn CotisationsPage() -> impl IntoView {
             </Show>
 
             <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <Show when=move || view_mode.get() == "grid">
+            // ── MEMBER PERSONAL TRANSACTION HISTORY VIEW ────────────────────────
+            <Show when=move || is_member.get()>
+                <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1 pb-4">
+                    {move || {
+                        let Some(g) = grid.get() else {
+                            return view! { <p class="text-sm text-[var(--muted)]">"Chargement de vos cotisations…"</p> }.into_any();
+                        };
+                        let Some(row) = g.rows.first().cloned() else {
+                            return view! { <p class="text-sm text-[var(--muted)]">"Aucune cotisation trouvée pour cette année."</p> }.into_any();
+                        };
+                        let intuit = is_intuitive_sign(&debt_sign.get());
+                        let y = g.year.year;
+                        let monthly_amt = g.year.monthly_amount;
+                        let periods_meta = g.periods.clone();
+                        let sel_periods = period_filter.get();
+                        let prior_str = format_stored_money(row.prior_december_debt, intuit);
+                        let prior_cls = debt_text_class(row.prior_december_debt);
+                        let bal_str = format_stored_money(row.balance, intuit);
+                        let bal_cls = debt_text_class(row.balance);
+                        let total_paid_str = format!("{:.2} €", row.total_paid);
+                        let pm_label = if row.member.payment_method == "bank_transfer" {
+                            "Virement bancaire"
+                        } else {
+                            "Espèces"
+                        };
+                        let member_header = format!(
+                            "{} {} · N° {}",
+                            row.member.last_name, row.member.first_name, row.member.card_number
+                        );
+                        let filtered_cells: Vec<PeriodCell> = row
+                            .periods
+                            .iter()
+                            .filter(|c| sel_periods.is_empty() || sel_periods.contains(&c.period_id))
+                            .cloned()
+                            .collect();
+
+                        view! {
+                            <div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
+                                <div class="text-sm font-semibold">{member_header}</div>
+                                <span class="rounded-lg bg-[color-mix(in_srgb,var(--brand)_12%,transparent)] px-2.5 py-1 text-xs font-semibold text-[var(--brand)]">
+                                    {pm_label}
+                                </span>
+                            </div>
+
+                            <div class="grid gap-3 sm:grid-cols-3">
+                                <div class="rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
+                                    <p class="text-xs font-medium text-[var(--muted)]">"Dette année précédente"</p>
+                                    <p class=format!("mt-1 font-display text-xl font-bold {prior_cls}")>
+                                        {format!("{prior_str} €")}
+                                    </p>
+                                </div>
+                                <div class="rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
+                                    <p class="text-xs font-medium text-[var(--muted)]">{format!("Total payé ({y})")}</p>
+                                    <p class="mt-1 font-display text-xl font-bold text-[var(--brand)]">
+                                        {total_paid_str}
+                                    </p>
+                                </div>
+                                <div class="rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
+                                    <p class="text-xs font-medium text-[var(--muted)]">"Solde / Reste à payer"</p>
+                                    <p class=format!("mt-1 font-display text-xl font-bold {bal_cls}")>
+                                        {format!("{bal_str} €")}
+                                    </p>
+                                </div>
+                            </div>
+
+                            <div class="overflow-x-auto rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-sm">
+                                <table class="w-full border-collapse text-left text-sm">
+                                    <thead>
+                                        <tr class="border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--brand)_8%,transparent)] text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+                                            <th class="px-4 py-3">"Date"</th>
+                                            <th class="px-4 py-3 text-right">"Dû (cumul)"</th>
+                                            <th class="px-4 py-3 text-right">"Payé"</th>
+                                            <th class="px-4 py-3 text-center">"Statut"</th>
+                                            <th class="px-4 py-3 text-right">"Reçu"</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody class="divide-y divide-[var(--border)]">
+                                        {filtered_cells.into_iter().map(|cell| {
+                                            let paid_val = cell.amount_paid.unwrap_or(0.0);
+                                            let is_paid = paid_val > 0.001;
+                                            let is_settled = cell.amount_due - paid_val <= 0.001;
+                                            let due_disp = format!("{} €", format_stored_money(cell.amount_due, intuit));
+                                            let due_cls = debt_text_class(cell.amount_due);
+                                            let paid_disp = if is_paid {
+                                                format!("{:.2} €", paid_val)
+                                            } else {
+                                                "—".to_string()
+                                            };
+                                            let ag_date = periods_meta
+                                                .iter()
+                                                .find(|p| p.id == cell.period_id)
+                                                .and_then(|p| p.meeting_date.clone())
+                                                .unwrap_or_default();
+                                            let row_for_receipt = row.clone();
+                                            let periods_for_receipt = periods_meta.clone();
+                                            let cell_for_receipt = cell.clone();
+                                            view! {
+                                                <tr class="transition hover:bg-[color-mix(in_srgb,var(--fg)_3%,transparent)]">
+                                                    <td class="px-4 py-3">
+                                                        <div class="font-semibold text-[var(--fg)]">
+                                                            {format!("{} {}", cell.label, y)}
+                                                        </div>
+                                                        {(!ag_date.is_empty()).then(|| view! {
+                                                            <div class="text-xs text-[var(--muted)]">{ag_date}</div>
+                                                        })}
+                                                    </td>
+                                                    <td class=format!("px-4 py-3 text-right font-medium {due_cls}")>
+                                                        {due_disp}
+                                                    </td>
+                                                    <td class=if is_paid {
+                                                        "px-4 py-3 text-right font-semibold text-[var(--brand)]"
+                                                    } else {
+                                                        "px-4 py-3 text-right text-[var(--muted)]"
+                                                    }>
+                                                        {paid_disp}
+                                                    </td>
+                                                    <td class="px-4 py-3 text-center">
+                                                        {if is_settled {
+                                                            view! { <span class="inline-block rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">"Soldé"</span> }.into_any()
+                                                        } else if is_paid {
+                                                            view! { <span class="inline-block rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-700 dark:text-amber-300">"Partiel"</span> }.into_any()
+                                                        } else {
+                                                            view! { <span class="inline-block rounded-full bg-red-500/15 px-2.5 py-0.5 text-xs font-semibold text-red-700 dark:text-red-300">"Impayé"</span> }.into_any()
+                                                        }}
+                                                    </td>
+                                                    <td class="px-4 py-3 text-right">
+                                                        <Button
+                                                            variant=ButtonVariant::Secondary
+                                                            class="!min-h-8 !px-2.5 !py-1 text-sm"
+                                                            on_click=Callback::new(move |_| {
+                                                                let pay_date = receipt_date_for_cell(
+                                                                    Some(&cell_for_receipt),
+                                                                    &periods_for_receipt,
+                                                                    y,
+                                                                );
+                                                                receipt.set(Some(build_payment_receipt(
+                                                                    format!(
+                                                                        "{} {}",
+                                                                        row_for_receipt.member.last_name,
+                                                                        row_for_receipt.member.first_name
+                                                                    ),
+                                                                    row_for_receipt.member.card_number.clone(),
+                                                                    row_for_receipt.member.id.clone(),
+                                                                    cell_for_receipt.label.clone(),
+                                                                    paid_val,
+                                                                    row_for_receipt.balance,
+                                                                    row_for_receipt.total_paid,
+                                                                    y,
+                                                                    org_name.get_untracked(),
+                                                                    String::new(),
+                                                                    monthly_amt,
+                                                                    row_for_receipt.prior_december_debt,
+                                                                    pay_date,
+                                                                    row_for_receipt.member.payment_method.clone(),
+                                                                )));
+                                                            })
+                                                        >
+                                                            "🧾"
+                                                        </Button>
+                                                    </td>
+                                                </tr>
+                                            }
+                                        }).collect_view()}
+                                    </tbody>
+                                </table>
+                            </div>
+                        }.into_any()
+                    }}
+                </div>
+            </Show>
+
+            // ── STAFF GRID & TABLE VIEWS ────────────────────────────────────────
+            <Show when=move || !is_member.get() && view_mode.get() == "grid">
                 <LazyScrollRegion
                     mode=load_mode
                     lazy_count=lazy_count
@@ -1298,7 +1477,7 @@ pub fn CotisationsPage() -> impl IntoView {
                 </LazyScrollRegion>
             </Show>
 
-            <Show when=move || view_mode.get() == "table">
+            <Show when=move || !is_member.get() && view_mode.get() == "table">
             {move || {
                 let g = grid.get();
                 let months = parse_selected_months(&period_filter.get());
@@ -1847,6 +2026,7 @@ pub fn CotisationsPage() -> impl IntoView {
             </Show>
             </div>
 
+            <Show when=move || !is_member.get()>
             <div class="shrink-0">
                 <TablePaginationBar
                     total=filtered_total
@@ -1856,6 +2036,7 @@ pub fn CotisationsPage() -> impl IntoView {
                     lazy_count=lazy_count
                 />
             </div>
+            </Show>
 
             <Modal
                 open=view_open.into()

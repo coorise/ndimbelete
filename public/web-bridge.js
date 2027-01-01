@@ -1230,10 +1230,25 @@
         const yid = ensureYearSync(db, args.year);
         return queryAll(
           db,
-          `SELECT id, year_id, period_month, label, meeting_date, collect_start, collect_end, sort_order, label_color
-           FROM contribution_periods WHERE year_id = ? ORDER BY sort_order, period_month`,
+          `SELECT p.id, y.year AS year, p.period_month, p.label, p.meeting_date,
+                  p.collect_start, p.collect_end, COALESCE(p.sort_order, p.period_month) AS sort_order,
+                  p.label_color
+           FROM contribution_periods p
+           JOIN contribution_years y ON y.id = p.year_id
+           WHERE p.year_id = ?
+           ORDER BY p.period_month ASC`,
           [yid]
-        );
+        ).map((r) => ({
+          id: r.id,
+          year: Number(r.year || args.year),
+          period_month: Number(r.period_month),
+          label: r.label || "",
+          meeting_date: r.meeting_date || null,
+          collect_start: r.collect_start || null,
+          collect_end: r.collect_end || null,
+          sort_order: Number(r.sort_order ?? r.period_month ?? 0),
+          label_color: r.label_color || null,
+        }));
       }
 
       case "get_year_grid": {
@@ -2010,13 +2025,13 @@
       }
 
       case "get_app_version_info":
-        return { version: "0.1.22", channel: "web" };
+        return { version: "0.1.23", channel: "web" };
 
       case "check_for_update":
         return {
           available: false,
-          currentVersion: "0.1.22",
-          latestVersion: "0.1.22",
+          currentVersion: "0.1.23",
+          latestVersion: "0.1.23",
           channel: "web",
           releaseUrl: null,
           downloadUrl: null,
