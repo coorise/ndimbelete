@@ -7,6 +7,7 @@ pub mod profile;
 pub mod regulations;
 pub mod settings;
 pub mod staff;
+pub mod transactions;
 
 pub use collaboration::*;
 pub use cotisations::*;
@@ -17,3 +18,4 @@ pub use profile::*;
 pub use regulations::*;
 pub use settings::*;
 pub use staff::*;
+pub use transactions::*;

@@ -18,6 +18,7 @@ mod regulations;
 mod roles;
 mod settings;
 mod staff;
+mod transactions;
 mod updates;
 
 pub(crate) use activity_note::note;
@@ -36,4 +37,5 @@ pub use regulations::*;
 pub use roles::*;
 pub use settings::*;
 pub use staff::*;
+pub use transactions::*;
 pub use updates::*;

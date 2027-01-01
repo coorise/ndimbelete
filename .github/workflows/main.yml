@@ -80,6 +80,10 @@ jobs:
           NDIMBELENTE_UPDATE_CHANNEL: main
           FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID || 'dimbelente' }}
           FIREBASE_API_KEY: ${{ vars.FIREBASE_API_KEY }}
+          PROVIDER_DECISION_MODEL: ${{ vars.PROVIDER_DECISION_MODEL || 'typesafe' }}
+          DECISION_MODEL: ${{ vars.DECISION_MODEL || '' }}
+          PROVIDER_DECISION_BASE_URL: ${{ vars.PROVIDER_DECISION_BASE_URL || '' }}
+          PROVIDER_DECISION_MODEL_KEY: ${{ secrets.PROVIDER_DECISION_MODEL_KEY }}
         with:
           projectPath: src-tauri
           tagName: v__VERSION__

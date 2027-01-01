@@ -616,6 +616,62 @@ pub async fn export_regulation_pdf(id: &str, dest_path: Option<&str>) -> Result<
     invoke("export_regulation_pdf", ExportRegulationPdfArg { id, dest_path }).await
 }
 
+// —— Bank Statement Transactions ——
+
+#[derive(Serialize)]
+struct PreviewBankStatementArg<'a> {
+    path: &'a str,
+    sheet: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AnalyzeBankTransactionsArg<'a> {
+    year: i32,
+    transactions: &'a [BankTransactionRow],
+    use_ai: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct ApplyBankTransactionsArg<'a> {
+    year: i32,
+    items: &'a [ApplyTransactionItem],
+}
+
+pub async fn get_ai_decision_config() -> Result<AiDecisionConfigInfo, String> {
+    invoke("get_ai_decision_config", Empty {}).await
+}
+
+pub async fn preview_bank_statement(
+    path: &str,
+    sheet: Option<&str>,
+) -> Result<BankStatementPreview, String> {
+    invoke("preview_bank_statement", PreviewBankStatementArg { path, sheet }).await
+}
+
+pub async fn analyze_bank_transactions(
+    year: i32,
+    transactions: &[BankTransactionRow],
+    use_ai: Option<bool>,
+) -> Result<BankAnalysisSummary, String> {
+    invoke(
+        "analyze_bank_transactions",
+        AnalyzeBankTransactionsArg {
+            year,
+            transactions,
+            use_ai,
+        },
+    )
+    .await
+}
+
+pub async fn apply_bank_transactions(
+    year: i32,
+    items: &[ApplyTransactionItem],
+) -> Result<ApplyTransactionsResult, String> {
+    invoke("apply_bank_transactions", ApplyBankTransactionsArg { year, items }).await
+}
+
 // —— Excel ——
 
 pub async fn preview_excel(

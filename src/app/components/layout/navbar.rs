@@ -37,6 +37,10 @@ const PAGE_LINKS: &[PageLink] = &[
         label_key: "nav.cotisations",
     },
     PageLink {
+        href: "/app/transactions",
+        label_key: "nav.transactions",
+    },
+    PageLink {
         href: "/app/profile",
         label_key: "nav.profile",
     },
