@@ -456,6 +456,7 @@
     CREATE TABLE IF NOT EXISTS member_year_meta (id TEXT PRIMARY KEY, member_id TEXT NOT NULL, year_id TEXT NOT NULL, prior_december_debt REAL NOT NULL DEFAULT 0, ristourne REAL NOT NULL DEFAULT 0, total_paid REAL NOT NULL DEFAULT 0, december_debt REAL NOT NULL DEFAULT 0, UNIQUE(member_id, year_id));
     CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS activity_log (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, staff_id TEXT, staff_name TEXT, area TEXT NOT NULL, action TEXT NOT NULL, summary TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS regulations (id TEXT PRIMARY KEY, title TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'Règlement intérieur', content_html TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '1.0', is_published INTEGER NOT NULL DEFAULT 1, updated_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
   `;
 
   function ensureSchemaAndSeed(db) {
@@ -660,6 +661,7 @@
         "analytics:read",
         "planning:read",
         "cotisations:read",
+        "regulations:read",
         "collab:pull",
       ],
       account_type: "member",
@@ -763,6 +765,9 @@
     "delete_member_role",
     "update_my_profile",
     "change_my_password",
+    "create_regulation",
+    "update_regulation",
+    "delete_regulation",
   ]);
 
   // ── Command Router ─────────────────────────────────────────────────────────
@@ -1147,20 +1152,53 @@
         ).map(mapMemberRow);
 
         const base = periodDueBase(yearRow.monthly_amount);
+        const prevYearRow = queryOne(
+          db,
+          "SELECT id FROM contribution_years WHERE year = ?",
+          [Number(yearRow.year) - 1]
+        );
+        const prevYearId = prevYearRow ? prevYearRow.id : null;
+        let dbMutated = false;
+
         const rows = members.map((member) => {
-          const meta = queryOne(
+          let carriedPrior = 0;
+          if (prevYearId) {
+            const lastPrev = queryOne(
+              db,
+              `SELECT e.amount_due, e.amount_paid
+               FROM contribution_periods p
+               JOIN member_period_entries e ON e.period_id = p.id AND e.member_id = ?
+               WHERE p.year_id = ?
+               ORDER BY p.period_month DESC
+               LIMIT 1`,
+              [member.id, prevYearId]
+            );
+            if (lastPrev) {
+              carriedPrior = Number(lastPrev.amount_due || 0) - Number(lastPrev.amount_paid || 0);
+            } else {
+              const pm = queryOne(
+                db,
+                "SELECT december_debt FROM member_year_meta WHERE member_id = ? AND year_id = ?",
+                [member.id, prevYearId]
+              );
+              if (pm) carriedPrior = Number(pm.december_debt || 0);
+            }
+          }
+
+          let meta = queryOne(
             db,
             "SELECT prior_december_debt, ristourne, total_paid, december_debt FROM member_year_meta WHERE member_id = ? AND year_id = ?",
             [member.id, yid]
-          ) || { prior_december_debt: 0, ristourne: 0, total_paid: 0, december_debt: 0 };
+          );
 
-          const periodCells = periods.map((p) => {
+          let periodCells = periods.map((p) => {
             const e = queryOne(
               db,
               "SELECT id, amount_due, amount_paid, note FROM member_period_entries WHERE member_id = ? AND period_id = ?",
               [member.id, p.id]
             );
             return {
+              hasEntry: Boolean(e),
               period_id: p.id,
               period_month: p.period_month,
               label: p.label,
@@ -1169,14 +1207,64 @@
               note: e ? e.note || null : null,
             };
           });
+
           const total_paid = periodCells.reduce(
             (sum, c) => sum + (c.amount_paid != null ? Number(c.amount_paid) : 0),
             0
           );
-          const prior = Number(meta.prior_december_debt || 0);
-          const rist = Number(meta.ristourne || 0);
+          let prior = meta ? Number(meta.prior_december_debt || 0) : carriedPrior;
+          const rist = meta ? Number(meta.ristourne || 0) : 0;
+          const missingEntries = periodCells.some((c) => !c.hasEntry);
+
+          // Auto-carry prior year balance when initializing a new year (or 0 prior with 0 payments)
+          if (
+            !meta ||
+            missingEntries ||
+            (Math.abs(prior) < 0.001 && Math.abs(carriedPrior) > 0.001 && total_paid < 0.001)
+          ) {
+            if (!meta || (Math.abs(prior) < 0.001 && Math.abs(carriedPrior) > 0.001 && total_paid < 0.001)) {
+              prior = carriedPrior;
+            }
+            let running = prior - rist;
+            periodCells = periodCells.map((c) => {
+              running += base;
+              const due = running;
+              running -= c.amount_paid != null ? Number(c.amount_paid) : 0;
+              if (c.hasEntry) {
+                db.run(
+                  "UPDATE member_period_entries SET amount_due = ? WHERE member_id = ? AND period_id = ?",
+                  [due, member.id, c.period_id]
+                );
+              } else {
+                db.run(
+                  "INSERT OR IGNORE INTO member_period_entries (id, member_id, period_id, amount_due, amount_paid, note) VALUES (?, ?, ?, ?, NULL, NULL)",
+                  [uuid(), member.id, c.period_id, due]
+                );
+              }
+              return { ...c, amount_due: due };
+            });
+            const endBal =
+              periodCells.length > 0
+                ? Number(periodCells[periodCells.length - 1].amount_due || 0) -
+                  Number(periodCells[periodCells.length - 1].amount_paid || 0)
+                : prior - rist;
+            if (!meta) {
+              db.run(
+                "INSERT OR IGNORE INTO member_year_meta (id, member_id, year_id, prior_december_debt, ristourne, total_paid, december_debt) VALUES (?, ?, ?, ?, 0, ?, ?)",
+                [uuid(), member.id, yid, prior, total_paid, Math.max(0, endBal)]
+              );
+            } else {
+              db.run(
+                "UPDATE member_year_meta SET prior_december_debt = ?, total_paid = ?, december_debt = ? WHERE member_id = ? AND year_id = ?",
+                [prior, total_paid, Math.max(0, endBal), member.id, yid]
+              );
+            }
+            dbMutated = true;
+          }
+
+          const cleanCells = periodCells.map(({ hasEntry: _h, ...rest }) => rest);
           // Match Rust cotisation_engine.rs: Year-end DETTE = last_due - last_paid (respects custom debt cells)
-          const lastCell = periodCells.length > 0 ? periodCells[periodCells.length - 1] : null;
+          const lastCell = cleanCells.length > 0 ? cleanCells[cleanCells.length - 1] : null;
           const balance = lastCell
             ? Number(lastCell.amount_due || 0) - Number(lastCell.amount_paid || 0)
             : prior - rist;
@@ -1184,12 +1272,13 @@
             member,
             prior_december_debt: prior,
             ristourne: rist,
-            periods: periodCells,
+            periods: cleanCells,
             total_paid,
             december_debt: Math.max(0, balance),
             balance,
           };
         });
+        if (dbMutated) await persistDb();
         return { year: yearRow, periods, rows };
       }
 
@@ -1544,6 +1633,152 @@
         return invoke("collab_status");
       }
 
+      case "list_regulations": {
+        const isMember = Boolean(currentMemberId());
+        const sql = isMember
+          ? "SELECT id, title, category, content_html AS contentHtml, version, is_published AS isPublished, updated_by AS updatedBy, created_at AS createdAt, updated_at AS updatedAt FROM regulations WHERE is_published = 1 ORDER BY updated_at DESC"
+          : "SELECT id, title, category, content_html AS contentHtml, version, is_published AS isPublished, updated_by AS updatedBy, created_at AS createdAt, updated_at AS updatedAt FROM regulations ORDER BY updated_at DESC";
+        return queryAll(db, sql).map((r) => ({
+          ...r,
+          isPublished: Number(r.isPublished) !== 0,
+          updatedBy: r.updatedBy || null,
+        }));
+      }
+
+      case "create_regulation": {
+        if (currentMemberId()) {
+          throw new Error("Action réservée au personnel autorisé.");
+        }
+        const inp = args.input || {};
+        const title = String(inp.title || "").trim();
+        if (!title) throw new Error("Le titre du règlement est obligatoire.");
+        const category = String(inp.category || "").trim() || "Règlement intérieur";
+        const version = String(inp.version || "").trim() || "1.0";
+        const contentHtml = String(inp.contentHtml || inp.content_html || "");
+        const isPublished = inp.isPublished !== false && inp.is_published !== false;
+        const id = uuid();
+        const now = new Date().toISOString();
+        const sid = getSessionRaw();
+        const sRow = sid ? queryOne(db, "SELECT full_name FROM staff WHERE id = ?", [sid]) : null;
+        const author = sRow?.full_name || null;
+        db.run(
+          "INSERT INTO regulations (id, title, category, content_html, version, is_published, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          [id, title, category, contentHtml, version, isPublished ? 1 : 0, author, now, now]
+        );
+        await persistDb();
+        return {
+          id,
+          title,
+          category,
+          contentHtml,
+          version,
+          isPublished,
+          updatedBy: author,
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+
+      case "update_regulation": {
+        if (currentMemberId()) {
+          throw new Error("Action réservée au personnel autorisé.");
+        }
+        const id = args.id;
+        const inp = args.input || {};
+        const title = String(inp.title || "").trim();
+        if (!title) throw new Error("Le titre du règlement est obligatoire.");
+        const category = String(inp.category || "").trim() || "Règlement intérieur";
+        const version = String(inp.version || "").trim() || "1.0";
+        const contentHtml = String(inp.contentHtml || inp.content_html || "");
+        const isPublished = inp.isPublished !== false && inp.is_published !== false;
+        const now = new Date().toISOString();
+        const sid = getSessionRaw();
+        const sRow = sid ? queryOne(db, "SELECT full_name FROM staff WHERE id = ?", [sid]) : null;
+        const author = sRow?.full_name || null;
+        db.run(
+          "UPDATE regulations SET title = ?, category = ?, content_html = ?, version = ?, is_published = ?, updated_by = ?, updated_at = ? WHERE id = ?",
+          [title, category, contentHtml, version, isPublished ? 1 : 0, author, now, id]
+        );
+        await persistDb();
+        const row = queryOne(
+          db,
+          "SELECT id, title, category, content_html AS contentHtml, version, is_published AS isPublished, updated_by AS updatedBy, created_at AS createdAt, updated_at AS updatedAt FROM regulations WHERE id = ?",
+          [id]
+        );
+        if (!row) throw new Error("Règlement introuvable.");
+        return { ...row, isPublished: Number(row.isPublished) !== 0, updatedBy: row.updatedBy || null };
+      }
+
+      case "delete_regulation": {
+        if (currentMemberId()) {
+          throw new Error("Action réservée au personnel autorisé.");
+        }
+        db.run("DELETE FROM regulations WHERE id = ?", [args.id]);
+        await persistDb();
+        return null;
+      }
+
+      case "export_regulation_pdf": {
+        const row = queryOne(
+          db,
+          "SELECT id, title, category, content_html AS contentHtml, version, updated_at AS updatedAt FROM regulations WHERE id = ?",
+          [args.id]
+        );
+        if (!row) throw new Error("Règlement introuvable.");
+        const settings = getSettingsObj(db);
+        const esc = (s) =>
+          String(s ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;");
+        const docHtml = `<!doctype html><html lang="fr"><head><meta charset="utf-8"/><title>${esc(
+          row.title
+        )}</title><style>
+          @page { size: A4 portrait; margin: 18mm; }
+          body { font-family: "Segoe UI", Arial, sans-serif; color: #111827; line-height: 1.55; font-size: 11pt; }
+          .doc-header { border-bottom: 2px solid #0B7A3E; padding-bottom: 10px; margin-bottom: 18px; }
+          .org { font-size: 10pt; font-weight: 700; color: #0B7A3E; text-transform: uppercase; letter-spacing: 0.04em; }
+          h1.doc-title { margin: 6px 0 4px; font-size: 20pt; }
+          .meta { font-size: 9pt; color: #6b7280; }
+          .doc-body h1 { font-size: 16pt; margin: 16px 0 8px; }
+          .doc-body h2 { font-size: 13.5pt; margin: 14px 0 6px; }
+          .doc-body h3 { font-size: 11.5pt; margin: 12px 0 4px; }
+          .doc-body p { margin: 0 0 8px; }
+          .doc-body ul, .doc-body ol { margin: 0 0 10px 22px; }
+          .doc-body li { margin-bottom: 4px; }
+        </style></head><body>
+          <div class="doc-header">
+            <div class="org">${esc(settings.orgName)}</div>
+            <h1 class="doc-title">${esc(row.title)}</h1>
+            <div class="meta">${esc(row.category)} · Version ${esc(row.version)} · Mis à jour le ${esc(
+          String(row.updatedAt || "").slice(0, 10)
+        )}</div>
+          </div>
+          <div class="doc-body">${row.contentHtml || ""}</div>
+        </body></html>`;
+
+        document.getElementById("ndimbelente-reg-pdf-frame")?.remove();
+        const iframe = document.createElement("iframe");
+        iframe.id = "ndimbelente-reg-pdf-frame";
+        iframe.style.position = "fixed";
+        iframe.style.left = "-9999px";
+        iframe.style.top = "0";
+        iframe.style.width = "210mm";
+        iframe.style.height = "100vh";
+        iframe.style.border = "0";
+        document.body.appendChild(iframe);
+        const doc = iframe.contentDocument || iframe.contentWindow.document;
+        doc.open();
+        doc.write(docHtml);
+        doc.close();
+        iframe.contentWindow?.addEventListener("afterprint", () => iframe.remove(), { once: true });
+        setTimeout(() => {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+        }, 120);
+        return "Impression / Enregistrement PDF ouvert dans le navigateur.";
+      }
+
       case "list_printers":
         return [{ name: "Imprimante navigateur (Web)", isDefault: true }];
 
@@ -1669,13 +1904,13 @@
       }
 
       case "get_app_version_info":
-        return { version: "0.1.19", channel: "web" };
+        return { version: "0.1.20", channel: "web" };
 
       case "check_for_update":
         return {
           available: false,
-          currentVersion: "0.1.19",
-          latestVersion: "0.1.19",
+          currentVersion: "0.1.20",
+          latestVersion: "0.1.20",
           channel: "web",
           releaseUrl: null,
           downloadUrl: null,

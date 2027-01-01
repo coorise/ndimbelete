@@ -205,7 +205,23 @@ pub fn OverviewPage() -> impl IntoView {
                         <input
                             class="tap-target w-28 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2"
                             type="number"
+                            min="2000"
+                            max="2100"
                             prop:value=move || start_year.get()
+                            on:input=move |ev| {
+                                let raw = event_target_value(&ev);
+                                if raw.len() == 4 {
+                                    if let Ok(y) = raw.parse::<i32>() {
+                                        if (2000..=2100).contains(&y) && y != start_year.get_untracked() {
+                                            period_months.set(Vec::new());
+                                            start_year.set(y);
+                                            if end_year.get_untracked() < y {
+                                                end_year.set(y);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             on:change=move |ev| {
                                 if let Ok(y) = event_target_value(&ev).parse::<i32>() {
                                     let clamped = y.clamp(2000, 2100);
@@ -223,7 +239,23 @@ pub fn OverviewPage() -> impl IntoView {
                         <input
                             class="tap-target w-28 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2"
                             type="number"
+                            min="2000"
+                            max="2100"
                             prop:value=move || end_year.get()
+                            on:input=move |ev| {
+                                let raw = event_target_value(&ev);
+                                if raw.len() == 4 {
+                                    if let Ok(y) = raw.parse::<i32>() {
+                                        if (2000..=2100).contains(&y) && y != end_year.get_untracked() {
+                                            period_months.set(Vec::new());
+                                            end_year.set(y);
+                                            if start_year.get_untracked() > y {
+                                                start_year.set(y);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             on:change=move |ev| {
                                 if let Ok(y) = event_target_value(&ev).parse::<i32>() {
                                     let clamped = y.clamp(2000, 2100);

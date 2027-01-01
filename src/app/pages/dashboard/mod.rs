@@ -4,6 +4,7 @@ pub mod members;
 pub mod overview;
 pub mod planning;
 pub mod profile;
+pub mod regulations;
 pub mod settings;
 pub mod staff;
 
@@ -13,5 +14,6 @@ pub use members::*;
 pub use overview::*;
 pub use planning::*;
 pub use profile::*;
+pub use regulations::*;
 pub use settings::*;
 pub use staff::*;

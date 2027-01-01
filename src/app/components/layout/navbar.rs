@@ -25,6 +25,10 @@ const PAGE_LINKS: &[PageLink] = &[
         label_key: "nav.staff",
     },
     PageLink {
+        href: "/app/regulations",
+        label_key: "nav.regulations",
+    },
+    PageLink {
         href: "/app/members",
         label_key: "nav.members",
     },
@@ -170,7 +174,7 @@ pub fn Navbar(
                     </span>
                 </button>
 
-                <div class="relative ml-1 hidden min-w-0 flex-1 xl:block xl:max-w-xs" id="nav-search-wrap">
+                <div class="relative ml-1 hidden min-w-0 flex-1 2xl:block 2xl:max-w-xs" id="nav-search-wrap">
                     <label class="sr-only" for="nav-page-search">
                         {move || i18n.t("nav.search_placeholder")}
                     </label>
@@ -229,7 +233,7 @@ pub fn Navbar(
                     </Show>
                 </div>
 
-                <div class="ml-auto flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
+                <div class="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5 sm:gap-2">
                     <CollabNavControls />
                     <div class="hidden sm:block">
                         <LanguageSwitcher />
@@ -241,8 +245,8 @@ pub fn Navbar(
                         title=move || i18n.t("help.button")
                         on:click=move |_| help_open.set(true)
                     >
-                        <span class="md:hidden">"?"</span>
-                        <span class="hidden md:inline">{move || i18n.t("help.button")}</span>
+                        <span class="2xl:hidden">"?"</span>
+                        <span class="hidden 2xl:inline">{move || i18n.t("help.button")}</span>
                     </button>
 
                     <div class="hidden sm:flex sm:items-center sm:gap-1.5">
@@ -253,14 +257,14 @@ pub fn Navbar(
                                 theme.mode.update(|m| *m = m.toggle());
                             })
                         />
-                        <span class="hidden text-sm text-[var(--muted)] xl:inline">
+                        <span class="hidden text-sm text-[var(--muted)] 2xl:inline">
                             {move || i18n.t("nav.theme")}
                         </span>
                     </div>
 
                     <button
                         type="button"
-                        class="hidden max-w-[11rem] truncate text-right md:block"
+                        class="hidden max-w-[9.5rem] truncate text-right xl:block"
                         on:click=move |_| {
                             navigate_profile("/app/profile", Default::default());
                         }
@@ -285,13 +289,14 @@ pub fn Navbar(
 
                     <Button
                         variant=ButtonVariant::Secondary
+                        class="!px-2.5"
                         on_click=Callback::new(move |_| {
                             auth.logout();
                             navigate_logout("/login", Default::default());
                         })
                     >
-                        <span class="sm:hidden" title=move || i18n.t("nav.logout")>"⎋"</span>
-                        <span class="hidden sm:inline">{move || i18n.t("nav.logout")}</span>
+                        <span class="xl:hidden" title=move || i18n.t("nav.logout")>"⎋"</span>
+                        <span class="hidden xl:inline">{move || i18n.t("nav.logout")}</span>
                     </Button>
                 </div>
             </div>

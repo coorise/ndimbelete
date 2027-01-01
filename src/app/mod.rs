@@ -16,7 +16,7 @@ use i18n::{use_i18n, I18nProvider};
 use lib::provide_theme;
 use pages::{
     CollaborationPage, CotisationsPage, LandingPage, LoginPage, MembersPage, OverviewPage,
-    PlanningPage, ProfilePage, SettingsPage, SetupPage, StaffPage,
+    PlanningPage, ProfilePage, RegulationsPage, SettingsPage, SetupPage, StaffPage,
 };
 
 #[component]
@@ -57,6 +57,7 @@ fn AppRoutes() -> impl IntoView {
             <ParentRoute path=path!("/app") view=DashboardShell>
                 <Route path=path!("") view=OverviewPage />
                 <Route path=path!("staff") view=StaffPage />
+                <Route path=path!("regulations") view=RegulationsPage />
                 <Route path=path!("members") view=MembersPage />
                 <Route path=path!("cotisations") view=CotisationsPage />
                 <Route path=path!("planning") view=PlanningPage />

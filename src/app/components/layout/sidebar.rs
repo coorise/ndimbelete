@@ -25,6 +25,11 @@ const ITEMS: &[NavItem] = &[
         badge: "P",
     },
     NavItem {
+        href: "/app/regulations",
+        label_key: "nav.regulations",
+        badge: "R",
+    },
+    NavItem {
         href: "/app/planning",
         label_key: "nav.planning",
         badge: "L",

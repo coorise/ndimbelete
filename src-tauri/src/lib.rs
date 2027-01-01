@@ -93,6 +93,12 @@ pub fn run() {
             commands::list_planning,
             commands::upsert_planning_period,
             commands::delete_planning_period,
+            // Regulations
+            commands::list_regulations,
+            commands::create_regulation,
+            commands::update_regulation,
+            commands::delete_regulation,
+            commands::export_regulation_pdf,
             // Settings
             commands::get_settings,
             commands::update_settings,

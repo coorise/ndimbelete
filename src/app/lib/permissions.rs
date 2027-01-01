@@ -14,6 +14,8 @@ pub const PERMISSION_OPTIONS: &[(&str, &str)] = &[
     ("settings:write", "Paramètres — écriture"),
     ("staff:read", "Personnel — lecture"),
     ("staff:write", "Personnel — écriture"),
+    ("regulations:read", "Règlements — lecture"),
+    ("regulations:write", "Règlements — écriture"),
     ("planning:read", "Planning — lecture"),
     ("planning:write", "Planning — écriture"),
     ("roles:read", "Rôles — lecture"),
@@ -108,6 +110,9 @@ pub fn can_see_nav(perms: &[String], href: &str) -> bool {
         "/app" => permissions_allow_any(perms, &["analytics:read", "cotisations:read", "members:read"]),
         "/app/staff" => {
             permissions_allow_any(perms, &["staff:read", "staff:write", "roles:read", "roles:write"])
+        }
+        "/app/regulations" => {
+            permissions_allow_any(perms, &["regulations:read", "regulations:write"])
         }
         "/app/planning" => {
             permissions_allow_any(perms, &["planning:read", "planning:write"])
