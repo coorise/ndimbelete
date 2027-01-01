@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use postgres::fallible_iterator::FallibleIterator;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use super::remote::open_remote;
 
@@ -70,26 +70,25 @@ pub fn stop_listener() {
 
 fn listen_once(uri: &str) -> anyhow::Result<()> {
     if super::firestore::is_firestore_uri(uri) {
-        let mut last_head = super::firestore::get_head(uri)
-            .ok()
-            .flatten()
-            .and_then(|h| h.head_commit_id);
         loop {
             if LISTEN_STOP.load(Ordering::SeqCst) {
                 break;
             }
-            thread::sleep(Duration::from_secs(8));
+            thread::sleep(Duration::from_secs(6));
             if LISTEN_STOP.load(Ordering::SeqCst) {
                 break;
             }
-            if let Ok(Some(h)) = super::firestore::get_head(uri) {
-                if h.head_commit_id.is_some() && h.head_commit_id != last_head {
-                    last_head = h.head_commit_id.clone();
-                    if let Some(payload) = h.head_commit_id {
-                        if let Some(app) = APP_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-                            let _ = app.emit(REMOTE_PUSH_EVENT, payload);
-                        }
-                    }
+            if let Some(app) = APP_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                let state = app.state::<crate::state::AppState>();
+                let pulled = {
+                    let mut conn = state.db.lock();
+                    super::sync::pull_live_if_newer(&mut conn).ok().flatten()
+                };
+                if let Some(rev_id) = pulled {
+                    let _ = app.emit(
+                        REMOTE_PUSH_EVENT,
+                        serde_json::json!({ "revisionId": rev_id, "autoSynced": true }),
+                    );
                 }
             }
             let current = LISTEN_URI

@@ -18,6 +18,9 @@ pub struct CollabConfig {
     /// Last commit id applied locally (after push or pull).
     #[serde(default)]
     pub last_commit_id: Option<String>,
+    /// Last real-time live revision id synced with `collab_live/state`.
+    #[serde(default)]
+    pub last_live_revision_id: Option<String>,
     /// SQLite `PRAGMA data_version` at last sync — dirty if current differs.
     #[serde(default)]
     pub last_synced_data_version: Option<i64>,
@@ -45,6 +48,7 @@ impl Default for CollabConfig {
             uri: None,
             connected: false,
             last_commit_id: None,
+            last_live_revision_id: None,
             last_synced_data_version: None,
             last_synced_at: None,
             keep_commits: DEFAULT_KEEP_COMMITS,

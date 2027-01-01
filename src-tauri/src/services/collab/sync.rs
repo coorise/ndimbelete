@@ -512,8 +512,16 @@ pub fn push_snapshot(
             author_staff_id.as_deref(),
             keep,
         )?;
+        // Also mirror manual backup commit into live real-time state
+        let _ = super::firestore::push_live_snapshot(
+            uri,
+            &commit_id,
+            &snapshot,
+            author_name.as_deref(),
+        );
         let mut cfg = load_config();
         cfg.last_commit_id = Some(commit_id.clone());
+        cfg.last_live_revision_id = Some(commit_id.clone());
         cfg.last_synced_data_version = Some(db_data_version(conn)?);
         cfg.last_synced_at = Some(now_iso());
         save_config(&cfg)?;
@@ -883,37 +891,92 @@ pub fn default_uri_for_ui() -> Option<String> {
         .or_else(super::config::default_database_url)
 }
 
-/// Background best-effort auto-push of already-captured gzipped snapshot bytes to Firestore.
-pub fn auto_push_snapshot_bytes(
-    snapshot_gz: Vec<u8>,
-    message: String,
-    author_name: Option<String>,
-    author_staff_id: Option<String>,
-) -> Result<()> {
+static PENDING_LIVE_PUSH: std::sync::Mutex<Option<(Vec<u8>, Option<String>)>> =
+    std::sync::Mutex::new(None);
+static LIVE_PUSH_WORKER_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Coalesced background real-time live sync to Firestore `collab_live/state` (no commit created).
+pub fn schedule_live_push(snapshot_gz: Vec<u8>, author_name: Option<String>) {
+    {
+        let mut slot = PENDING_LIVE_PUSH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *slot = Some((snapshot_gz, author_name));
+    }
+    if LIVE_PUSH_WORKER_RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        loop {
+            // Brief debounce to coalesce rapid edits (e.g. grid typing)
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            let next = {
+                let mut slot = PENDING_LIVE_PUSH
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                slot.take()
+            };
+            let Some((bytes, author)) = next else {
+                LIVE_PUSH_WORKER_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+                // Re-check in case another edit arrived right before clearing the flag
+                let has_more = PENDING_LIVE_PUSH
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some();
+                if has_more && !LIVE_PUSH_WORKER_RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    continue;
+                }
+                break;
+            };
+            let cfg = load_config();
+            if !cfg.connected {
+                continue;
+            }
+            let Some(uri) = cfg.uri.as_deref() else {
+                continue;
+            };
+            if !super::firestore::is_firestore_uri(uri) {
+                continue;
+            }
+            let rev_id = Uuid::new_v4().to_string();
+            if super::firestore::push_live_snapshot(uri, &rev_id, &bytes, author.as_deref()).is_ok()
+            {
+                let mut updated = load_config();
+                updated.last_live_revision_id = Some(rev_id);
+                updated.last_synced_at = Some(now_iso());
+                let _ = save_config(&updated);
+            }
+        }
+    });
+}
+
+/// Pull `collab_live/state` into local SQLite if remote has a newer live revision.
+pub fn pull_live_if_newer(conn: &mut Connection) -> Result<Option<String>> {
     let cfg = load_config();
     if !cfg.connected {
-        return Ok(());
+        return Ok(None);
     }
     let Some(uri) = cfg.uri.as_deref() else {
-        return Ok(());
+        return Ok(None);
     };
     if !super::firestore::is_firestore_uri(uri) {
-        return Ok(());
+        return Ok(None);
     }
-    let commit_id = Uuid::new_v4().to_string();
-    let keep = cfg.keep_commits.max(1);
-    super::firestore::push_snapshot(
-        uri,
-        &commit_id,
-        &snapshot_gz,
-        &message,
-        author_name.as_deref(),
-        author_staff_id.as_deref(),
-        keep,
-    )?;
-    let mut cfg = load_config();
-    cfg.last_commit_id = Some(commit_id);
-    cfg.last_synced_at = Some(now_iso());
-    save_config(&cfg)?;
-    Ok(())
+    let Some(meta) = super::firestore::get_live_meta(uri)? else {
+        return Ok(None);
+    };
+    if cfg.last_live_revision_id.as_deref() == Some(meta.revision_id.as_str()) {
+        return Ok(None);
+    }
+    let Some((rev_id, bytes)) = super::firestore::download_live_snapshot(uri)? else {
+        return Ok(None);
+    };
+    restore_snapshot_bytes(&bytes, conn)?;
+    let mut updated = load_config();
+    updated.last_live_revision_id = Some(rev_id.clone());
+    updated.last_synced_data_version = db_data_version(conn).ok();
+    updated.last_synced_at = Some(now_iso());
+    save_config(&updated)?;
+    Ok(Some(rev_id))
 }
