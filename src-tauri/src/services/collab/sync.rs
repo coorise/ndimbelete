@@ -882,3 +882,38 @@ pub fn default_uri_for_ui() -> Option<String> {
         .filter(|s| !s.is_empty())
         .or_else(super::config::default_database_url)
 }
+
+/// Background best-effort auto-push of already-captured gzipped snapshot bytes to Firestore.
+pub fn auto_push_snapshot_bytes(
+    snapshot_gz: Vec<u8>,
+    message: String,
+    author_name: Option<String>,
+    author_staff_id: Option<String>,
+) -> Result<()> {
+    let cfg = load_config();
+    if !cfg.connected {
+        return Ok(());
+    }
+    let Some(uri) = cfg.uri.as_deref() else {
+        return Ok(());
+    };
+    if !super::firestore::is_firestore_uri(uri) {
+        return Ok(());
+    }
+    let commit_id = Uuid::new_v4().to_string();
+    let keep = cfg.keep_commits.max(1);
+    super::firestore::push_snapshot(
+        uri,
+        &commit_id,
+        &snapshot_gz,
+        &message,
+        author_name.as_deref(),
+        author_staff_id.as_deref(),
+        keep,
+    )?;
+    let mut cfg = load_config();
+    cfg.last_commit_id = Some(commit_id);
+    cfg.last_synced_at = Some(now_iso());
+    save_config(&cfg)?;
+    Ok(())
+}

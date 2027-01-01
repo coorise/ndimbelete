@@ -13,10 +13,12 @@ mod sync;
 pub use config::{default_database_url, load_config, save_config};
 pub use listen::{set_app_handle, start_listener};
 pub use remote::{probe_remote, RemoteProbe};
+pub use snapshot::make_snapshot_bytes;
 pub use sync::{
-    cleanup_old_commits, clear_remote_database, connect_and_pull_if_needed, connect_remote,
-    default_uri_for_ui, disconnect, list_commits, mask_uri, pull_head, push_snapshot,
-    rollback_to_commit, status, CollabCommitInfo, CollabConnectResult, CollabStatus, PushResult,
+    auto_push_snapshot_bytes, cleanup_old_commits, clear_remote_database,
+    connect_and_pull_if_needed, connect_remote, default_uri_for_ui, disconnect, list_commits,
+    mask_uri, pull_head, push_snapshot, rollback_to_commit, status, CollabCommitInfo,
+    CollabConnectResult, CollabStatus, PushResult,
 };
 
 #[cfg(test)]
