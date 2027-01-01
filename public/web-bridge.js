@@ -1904,13 +1904,13 @@
       }
 
       case "get_app_version_info":
-        return { version: "0.1.20", channel: "web" };
+        return { version: "0.1.21", channel: "web" };
 
       case "check_for_update":
         return {
           available: false,
-          currentVersion: "0.1.20",
-          latestVersion: "0.1.20",
+          currentVersion: "0.1.21",
+          latestVersion: "0.1.21",
           channel: "web",
           releaseUrl: null,
           downloadUrl: null,

@@ -164,19 +164,30 @@ pub fn RegulationsPage() -> impl IntoView {
     };
 
     let do_save = move || {
-        let title = form_title.get_untracked().trim().to_string();
-        if title.is_empty() {
-            error.set(Some("Le titre du document est obligatoire.".into()));
-            return;
-        }
         let html = editor_ref
             .get_untracked()
             .map(|el| el.inner_html())
             .unwrap_or_else(|| form_html.get_untracked());
         form_html.set(html.clone());
 
+        // Auto-derive title if the user typed directly in the document body and left Title blank
+        let mut title = form_title.get_untracked().trim().to_string();
+        if title.is_empty() {
+            let plain = editor_ref
+                .get_untracked()
+                .and_then(|el| el.text_content())
+                .unwrap_or_default();
+            let first_line = plain
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("Règlement intérieur");
+            title = first_line.chars().take(80).collect();
+            form_title.set(title.clone());
+        }
+
         let input = SaveRegulationInput {
-            title,
+            title: title.clone(),
             category: Some(form_category.get_untracked()),
             content_html: html,
             version: Some(form_version.get_untracked()),
@@ -194,8 +205,16 @@ pub fn RegulationsPage() -> impl IntoView {
             match res {
                 Ok(saved) => {
                     editing_id.set(Some(saved.id.clone()));
-                    active_doc.set(Some(saved));
-                    info.set(Some("Document enregistré avec succès.".into()));
+                    active_doc.set(Some(saved.clone()));
+                    items.update(|list| {
+                        list.retain(|r| r.id != saved.id);
+                        list.insert(0, saved.clone());
+                    });
+                    info.set(Some(format!(
+                        "✓ Document « {} » enregistré et synchronisé.",
+                        saved.title
+                    )));
+                    mode.set("list".to_string());
                     reload();
                 }
                 Err(e) => error.set(Some(e)),
@@ -487,7 +506,10 @@ pub fn RegulationsPage() -> impl IntoView {
                     <div class="flex flex-wrap items-center justify-between gap-2">
                         <Button
                             variant=ButtonVariant::Secondary
-                            on_click=Callback::new(move |_| mode.set("list".to_string()))
+                            on_click=Callback::new(move |_| {
+                                mode.set("list".to_string());
+                                reload();
+                            })
                         >
                             "← Retour aux règlements"
                         </Button>
