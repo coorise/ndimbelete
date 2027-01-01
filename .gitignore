@@ -14,3 +14,4 @@ public/seed.db.gz
 public/collab-meta.json
 public/firebase-config.js
 .firebase/
+.project/

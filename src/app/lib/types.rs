@@ -913,9 +913,10 @@ pub struct BankAnalysisSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AiDecisionConfigInfo {
-    pub provider: String,
-    pub model: String,
-    pub has_key: bool,
+    pub configured: bool,
+    pub healthy: Option<bool>,
+    pub latency_ms: Option<u64>,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

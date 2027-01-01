@@ -7,8 +7,9 @@ use tauri::{AppHandle, Emitter, State};
 use crate::db::{map_member, seed_year, MEMBER_SELECT};
 use crate::models::Member;
 use crate::services::bank_matcher::{
-    ai_config_info, analyze_transactions, preview_bank_statement as service_preview_bank_statement,
-    AiDecisionConfigInfo, BankAnalysisSummary, BankStatementPreview, BankTransactionRow,
+    ai_config_info, analyze_transactions, check_ai_health,
+    preview_bank_statement as service_preview_bank_statement, AiDecisionConfigInfo,
+    BankAnalysisSummary, BankStatementPreview, BankTransactionRow,
 };
 use crate::services::cotisation_engine::{
     ensure_member_period_entries, load_periods, record_payment,
@@ -36,6 +37,11 @@ pub struct ApplyTransactionsResult {
 #[tauri::command]
 pub fn get_ai_decision_config() -> AiDecisionConfigInfo {
     ai_config_info()
+}
+
+#[tauri::command]
+pub fn check_ai_decision_health() -> AiDecisionConfigInfo {
+    check_ai_health()
 }
 
 #[tauri::command]
@@ -98,6 +104,7 @@ pub fn analyze_bank_transactions(
 
 #[tauri::command]
 pub fn apply_bank_transactions(
+    app: AppHandle,
     state: State<'_, AppState>,
     year: i32,
     items: Vec<ApplyTransactionItem>,
@@ -139,6 +146,11 @@ pub fn apply_bank_transactions(
         applied_transactions += 1;
     }
 
+    let total_cells = grouped.len();
+    let _ = app.emit(
+        "transactions://apply-progress",
+        serde_json::json!({ "done": 0, "total": total_cells, "percent": 2, "phase": "Mise à jour des cotisations…" }),
+    );
     let mut updated_cells = 0usize;
     for ((member_id, period_id), (sum_amount, notes)) in grouped {
         ensure_member_period_entries(&conn, &member_id, &year_id, monthly_amount)?;
@@ -149,13 +161,16 @@ pub fn apply_bank_transactions(
                 |r| r.get(0),
             )
             .unwrap_or(0.0);
-        let new_total = existing_paid + sum_amount;
+        // Replace existing value with the statement total for this period (idempotent — never accumulate across re-imports)
+        let changed = (existing_paid - sum_amount).abs() > 0.0001;
         let combined_note = if notes.is_empty() {
             Some("Import relevé bancaire".to_string())
         } else {
             Some(notes.join(" | "))
         };
-        record_payment(&conn, &member_id, &period_id, new_total)?;
+        if changed {
+            record_payment(&conn, &member_id, &period_id, sum_amount)?;
+        }
         if let Some(note_txt) = combined_note.as_deref() {
             let _ = conn.execute(
                 "UPDATE member_period_entries SET note = ?1 WHERE member_id = ?2 AND period_id = ?3",
@@ -163,7 +178,24 @@ pub fn apply_bank_transactions(
             );
         }
         updated_cells += 1;
+        if updated_cells % 25 == 0 || updated_cells == total_cells {
+            let pct = ((updated_cells * 90) / total_cells.max(1)).clamp(5, 90);
+            let _ = app.emit(
+                "transactions://apply-progress",
+                serde_json::json!({
+                    "done": updated_cells,
+                    "total": total_cells,
+                    "percent": pct,
+                    "phase": format!("Mise à jour des périodes ({updated_cells} / {total_cells})…")
+                }),
+            );
+        }
     }
+
+    let _ = app.emit(
+        "transactions://apply-progress",
+        serde_json::json!({ "done": total_cells, "total": total_cells, "percent": 95, "phase": "Synchronisation temps réel…" }),
+    );
 
     crate::commands::note(
         &state,
@@ -173,6 +205,11 @@ pub fn apply_bank_transactions(
         format!(
             "Import relevé bancaire {year} : {applied_transactions} opérations ({total_amount:.2} €) appliquées sur {updated_cells} périodes"
         ),
+    );
+
+    let _ = app.emit(
+        "transactions://apply-progress",
+        serde_json::json!({ "done": total_cells, "total": total_cells, "percent": 100, "phase": "Terminé et synchronisé" }),
     );
 
     Ok(ApplyTransactionsResult {
