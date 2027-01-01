@@ -1901,17 +1901,250 @@
         return "Impression / Enregistrement PDF ouvert dans le navigateur.";
       }
 
-      case "get_ai_decision_config":
+      case "pick_excel_file": {
+        return await new Promise((resolve) => {
+          const inp = document.createElement("input");
+          inp.type = "file";
+          inp.accept = ".xls,.xlsx,.xlsm,.ods,.csv";
+          inp.onchange = async () => {
+            const file = inp.files?.[0];
+            if (!file) return resolve(null);
+            const buf = new Uint8Array(await file.arrayBuffer());
+            window.__NDIMBELENTE_PICKED_FILES__ = window.__NDIMBELENTE_PICKED_FILES__ || new Map();
+            const key = `web-file://${file.name}`;
+            window.__NDIMBELENTE_PICKED_FILES__.set(key, { name: file.name, bytes: buf });
+            resolve(key);
+          };
+          inp.oncancel = () => resolve(null);
+          inp.click();
+        });
+      }
+
+      case "get_ai_decision_config": {
+        const cfg = window.__NDIMBELENTE_AI_CONFIG__ || {};
+        const configured = Boolean(cfg.apiKey && String(cfg.apiKey).trim());
         return {
-          provider: "typesafe",
-          model: "",
-          hasKey: false,
+          configured,
+          healthy: null,
+          latencyMs: null,
+          message: configured
+            ? "Service IA configuré et prêt."
+            : "Service IA non configuré (mode règles locales actif).",
         };
+      }
+
+      case "check_ai_decision_health": {
+        const cfg = window.__NDIMBELENTE_AI_CONFIG__ || {};
+        const key = String(cfg.apiKey || "").trim();
+        if (!key) {
+          return {
+            configured: false,
+            healthy: false,
+            latencyMs: null,
+            message: "Service IA non configuré (mode règles locales uniquement).",
+          };
+        }
+        const t0 = performance.now();
+        // 1. Try local/same-origin proxy first (avoids browser CORS restrictions)
+        try {
+          const proxyRes = await fetch("/api/ai-proxy", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ health: true }),
+          });
+          if (proxyRes.ok && proxyRes.headers.get("content-type")?.includes("application/json")) {
+            const data = await proxyRes.json();
+            const ms = data.latencyMs ?? Math.round(performance.now() - t0);
+            return {
+              configured: true,
+              healthy: Boolean(data.ok),
+              latencyMs: ms,
+              message: data.ok
+                ? `Service IA opérationnel (${ms} ms).`
+                : `Service IA inaccessible (HTTP ${data.status || "erreur"}).`,
+            };
+          }
+        } catch {
+          // No same-origin proxy on static hosting; fall through to direct fetch
+        }
+
+        // 2. Direct browser check (works for CORS-enabled providers like Gemini)
+        const provider = String(cfg.provider || "typesafe").toLowerCase();
+        const model = String(cfg.model || "jev-latest");
+        const base = String(cfg.baseUrl || "").replace(/\/+$/, "");
+        try {
+          let res;
+          if (provider === "typesafe") {
+            const url = `${base || "https://api.typesafe.ai"}/v1/systemone`;
+            res = await fetch(url, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${key}`,
+              },
+              body: JSON.stringify({
+                model,
+                state: "Health check ping",
+                questions: {
+                  ok: {
+                    type: "choice",
+                    instructions: "Is this a health check ping?",
+                    criteria: { yes: "Health check ping", no: "Other" },
+                  },
+                },
+              }),
+            });
+          } else if (provider === "gemini") {
+            const m = model || "gemini-2.0-flash";
+            const url = `${base || "https://generativelanguage.googleapis.com"}/v1beta/models/${m}?key=${encodeURIComponent(key)}`;
+            res = await fetch(url);
+          } else {
+            const url = `${base || "https://api.openai.com/v1"}/models`;
+            res = await fetch(url, { headers: { Authorization: `Bearer ${key}` } });
+          }
+          const ms = Math.round(performance.now() - t0);
+          return {
+            configured: true,
+            healthy: res.ok,
+            latencyMs: ms,
+            message: res.ok
+              ? `Service IA opérationnel (${ms} ms).`
+              : `Service IA inaccessible (HTTP ${res.status}).`,
+          };
+        } catch {
+          const ms = Math.round(performance.now() - t0);
+          return {
+            configured: true,
+            healthy: false,
+            latencyMs: ms,
+            message: "Clé configurée — CORS bloqué dans le navigateur (opérationnel sur Desktop).",
+          };
+        }
+      }
 
       case "preview_bank_statement": {
-        throw new Error(
-          "Utilisez le sélecteur de fichier Excel dans le navigateur ou l'application Desktop pour importer un relevé."
-        );
+        const picked = window.__NDIMBELENTE_PICKED_FILES__?.get(args.path);
+        if (!picked) {
+          throw new Error("Cliquez sur « Parcourir… » pour sélectionner votre fichier relevé bancaire (.xls/.xlsx).");
+        }
+        if (!window.XLSX) {
+          await new Promise((resolve, reject) => {
+            const s = document.createElement("script");
+            s.src = "https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js";
+            s.onload = () => resolve();
+            s.onerror = () => reject(new Error("Impossible de charger le lecteur Excel (SheetJS)."));
+            document.head.appendChild(s);
+          });
+        }
+        const wb = window.XLSX.read(picked.bytes, { type: "array", cellDates: true });
+        const sheets = wb.SheetNames || [];
+        if (!sheets.length) throw new Error("Le classeur ne contient aucune feuille.");
+        const selectedSheet =
+          args.sheet && sheets.includes(args.sheet) ? args.sheet : sheets[0];
+        const ws = wb.Sheets[selectedSheet];
+        const allRows = window.XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: "" });
+
+        const normH = (s) =>
+          String(s ?? "")
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .toUpperCase()
+            .replace(/[^A-Z0-9\s]/g, " ")
+            .replace(/\s+/g, " ")
+            .trim();
+
+        let headerRowIndex = 0;
+        let colDate = null, colLc = null, colType = null, colLo = null, colVal = null, colMt = null;
+        for (let r = 0; r < Math.min(20, allRows.length); r++) {
+          const row = allRows[r] || [];
+          let d = null, lc = null, tp = null, lo = null, vl = null, mt = null;
+          for (let c = 0; c < row.length; c++) {
+            const h = normH(row[c]);
+            if (!h) continue;
+            if (h.includes("DATE") && (h.includes("OPER") || d === null)) d = c;
+            else if (h.includes("LIBELLE") && h.includes("COURT")) lc = c;
+            else if (h.includes("TYPE") && h.includes("OPER")) tp = c;
+            else if (h.includes("LIBELLE") && (h.includes("OPER") || lo === null)) lo = c;
+            else if (h.includes("VALEUR")) vl = c;
+            else if (h.includes("MONTANT") || h.includes("DEBIT") || h.includes("CREDIT")) mt = c;
+          }
+          const score = [d, lc, tp, lo, vl, mt].filter((x) => x !== null).length;
+          if (score >= 3 && lo !== null && mt !== null) {
+            headerRowIndex = r;
+            colDate = d; colLc = lc; colType = tp; colLo = lo; colVal = vl; colMt = mt;
+            break;
+          }
+        }
+        const cD = colDate ?? 0, cLc = colLc ?? 1, cTp = colType ?? 2, cLo = colLo ?? 3, cVl = colVal ?? 4, cMt = colMt ?? 5;
+
+        const fmtDate = (v) => {
+          if (v instanceof Date && !isNaN(v.getTime())) {
+            const dd = String(v.getDate()).padStart(2, "0");
+            const mm = String(v.getMonth() + 1).padStart(2, "0");
+            const yyyy = v.getFullYear();
+            return { text: `${dd}/${mm}/${yyyy}`, month: v.getMonth() + 1, year: yyyy };
+          }
+          const s = String(v ?? "").trim();
+          const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
+          if (m) {
+            const d = Number(m[1]), mo = Number(m[2]), yRaw = Number(m[3]);
+            const y = yRaw < 100 ? 2000 + yRaw : yRaw;
+            return {
+              text: `${String(d).padStart(2, "0")}/${String(mo).padStart(2, "0")}/${y}`,
+              month: mo,
+              year: y,
+            };
+          }
+          return { text: s, month: 1, year: null };
+        };
+
+        const parseAmt = (v) => {
+          if (typeof v === "number") return v;
+          const n = Number(String(v ?? "").replace(/\u00A0|\s|€/g, "").replace(",", "."));
+          return Number.isFinite(n) ? n : 0;
+        };
+
+        const transactions = [];
+        const yearCounts = new Map();
+        let totalCredit = 0;
+        for (let r = headerRowIndex + 1; r < allRows.length; r++) {
+          const row = allRows[r] || [];
+          const dInfo = fmtDate(row[cD]);
+          const libCourt = String(row[cLc] ?? "").trim();
+          const typeOp = String(row[cTp] ?? "").trim();
+          const libOp = String(row[cLo] ?? "").trim();
+          const valInfo = fmtDate(row[cVl]);
+          const montant = parseAmt(row[cMt]);
+          if (!dInfo.text && !libOp && Math.abs(montant) < 1e-6) continue;
+          if (dInfo.year) yearCounts.set(dInfo.year, (yearCounts.get(dInfo.year) || 0) + 1);
+          if (montant > 0) totalCredit += montant;
+          transactions.push({
+            rowIndex: r + 1,
+            dateOperation: dInfo.text,
+            month: dInfo.month,
+            year: dInfo.year,
+            libelleCourt: libCourt,
+            typeOperation: typeOp,
+            libelleOperation: libOp,
+            valeur: valInfo.text,
+            montant,
+          });
+        }
+        let detectedYear = null;
+        let maxCnt = 0;
+        for (const [y, cnt] of yearCounts.entries()) {
+          if (cnt > maxCnt) { maxCnt = cnt; detectedYear = y; }
+        }
+        return {
+          fileName: picked.name,
+          sheets,
+          selectedSheet,
+          headerRowIndex,
+          detectedYear,
+          totalRows: transactions.length,
+          totalCredit,
+          transactions,
+        };
       }
 
       case "analyze_bank_transactions": {
@@ -1920,6 +2153,7 @@
         }
         const year = Number(args.year || new Date().getFullYear());
         const txs = Array.isArray(args.transactions) ? args.transactions : [];
+        const useAi = args.useAi !== false && args.use_ai !== false;
         const yid = ensureYearSync(db, year);
         const periods = queryAll(
           db,
@@ -1938,6 +2172,16 @@
             .replace(/[^A-Z0-9\s]/g, " ")
             .replace(/\s+/g, " ")
             .trim();
+        const yieldFrame = () => new Promise((r) => setTimeout(r, 0));
+
+        const memberIndex = members.map((m) => {
+          const ln = norm(m.last_name);
+          const fn = norm(m.first_name);
+          const fnTokens = fn.split(" ").filter((t) => t.length >= 2);
+          const lnTokens = ln.split(" ").filter((t) => t.length >= 2);
+          return { m, ln, fn, fnTokens, lnTokens, allTokens: [...lnTokens, ...fnTokens] };
+        });
+
         const byCard = new Map();
         for (const m of members) {
           byCard.set(String(m.card_number || "").toUpperCase().replace(/\s+/g, ""), m);
@@ -1948,7 +2192,40 @@
           }
           return periods[0] || null;
         };
-        const items = txs.map((tx, idx) => {
+        const extractSenderKey = (op) => {
+          const m = String(op || "").match(/\/(?:FRM|ORIG)\s+([^/]+)/i);
+          return norm(m ? m[1] : String(op || "").slice(0, 60));
+        };
+        const scoreCandidates = (opNorm) => {
+          const opTokens = new Set(opNorm.split(" ").filter((t) => t.length >= 3));
+          if (opTokens.size === 0) return [];
+          const scored = [];
+          for (const entry of memberIndex) {
+            let score = 0;
+            if (entry.ln.length >= 3 && opNorm.includes(entry.ln)) score += 3;
+            for (const lt of entry.lnTokens) {
+              if (lt.length >= 3 && opTokens.has(lt)) score += 2;
+            }
+            for (const ft of entry.fnTokens) {
+              if (ft.length >= 3 && opTokens.has(ft)) score += 1.5;
+              else if (ft.length >= 4 && opNorm.includes(ft.slice(0, 4))) score += 0.7;
+            }
+            if (score >= 2) scored.push({ m: entry.m, score });
+          }
+          scored.sort((a, b) => b.score - a.score);
+          return scored.slice(0, 6);
+        };
+
+        emitTauriEvent("transactions://progress", { done: 0, total: txs.length, percent: 2 });
+        await yieldFrame();
+
+        // Phase 1: Deterministic multi-level matching (rules + sender memory)
+        const senderMemory = new Map();
+        const items = [];
+        const aiQueue = []; // { idx, senderKey, tx, candidates }
+
+        for (let idx = 0; idx < txs.length; idx++) {
+          const tx = txs[idx];
           const p = mapPeriod(Number(tx.month || 1));
           const txt = norm(`${tx.libelleCourt || ""} ${tx.typeOperation || ""} ${tx.libelleOperation || ""}`);
           if (
@@ -1959,7 +2236,7 @@
             txt.includes("PRELEVEMENT") ||
             Number(tx.montant || 0) <= 0
           ) {
-            return {
+            items.push({
               ...tx,
               bucket: "ignored",
               statusLabel: "Non applicable",
@@ -1973,93 +2250,328 @@
               targetPeriodId: p?.id || null,
               targetPeriodMonth: p ? Number(p.period_month) : null,
               targetPeriodLabel: p?.label || null,
-            };
-          }
-          const op = String(tx.libelleOperation || "");
-          const cands = [
-            ...Array.from(op.matchAll(/\b([0-9]{3}[A-Za-z])\b/g)).map((m) => m[1].toUpperCase()),
-            ...Array.from(op.matchAll(/\b([A-Za-z]{2})\s*([0-9]{1,2})\b/g)).map((m) =>
-              (m[1] + m[2]).toUpperCase()
-            ),
-          ];
-          let matched = null;
-          let method = "none";
-          for (const c of cands) {
-            if (byCard.has(c)) {
-              matched = byCard.get(c);
-              method = "direct_card";
-              break;
-            }
-          }
-          const opNorm = norm(op);
-          if (!matched) {
-            const nameHits = members.filter((m) => {
-              const ln = norm(m.last_name);
-              const fn = norm(m.first_name).split(" ")[0] || "";
-              return ln.length >= 3 && fn.length >= 3 && opNorm.includes(ln) && opNorm.includes(fn);
             });
-            if (nameHits.length === 1) {
-              matched = nameHits[0];
-              method = "exact_name";
-            } else if (nameHits.length > 1) {
-              const m = nameHits[0];
-              return {
+          } else {
+            const op = String(tx.libelleOperation || "");
+            const opNorm = norm(op);
+            const senderKey = extractSenderKey(op);
+            const cands = [
+              ...Array.from(op.matchAll(/\b([0-9]{3}[A-Za-z])\b/g)).map((m) => m[1].toUpperCase()),
+              ...Array.from(op.matchAll(/\b([A-Za-z]{2})\s*([0-9]{1,2})\b/g)).map((m) =>
+                (m[1] + m[2]).toUpperCase()
+              ),
+            ];
+            let matched = null;
+            let method = "none";
+            for (const c of cands) {
+              if (byCard.has(c)) {
+                matched = byCard.get(c);
+                method = "direct_card";
+                break;
+              }
+            }
+            if (!matched) {
+              const nameHits = memberIndex
+                .filter((e) => e.ln.length >= 3 && (e.fnTokens[0]?.length || 0) >= 3 && opNorm.includes(e.ln) && opNorm.includes(e.fnTokens[0]))
+                .map((e) => e.m);
+              if (nameHits.length === 1) {
+                matched = nameHits[0];
+                method = "exact_name";
+              } else if (nameHits.length > 1) {
+                const top = nameHits[0];
+                items.push({
+                  ...tx,
+                  bucket: "to_check",
+                  statusLabel: "À vérifier — Ambiguïté",
+                  method: "fuzzy_name",
+                  confidence: 0.72,
+                  details: `${nameHits.length} candidats homonymes`,
+                  extractedSender: senderKey.slice(0, 48),
+                  memberId: top.id,
+                  cardNumber: top.card_number,
+                  memberName: `${top.last_name} ${top.first_name}`,
+                  targetPeriodId: p?.id || null,
+                  targetPeriodMonth: p ? Number(p.period_month) : null,
+                  targetPeriodLabel: p?.label || null,
+                });
+                aiQueue.push({ idx, senderKey, tx, candidates: nameHits.slice(0, 6) });
+                continue;
+              }
+            }
+            if (matched) {
+              if (senderKey.length >= 6) senderMemory.set(senderKey, matched);
+              items.push({
                 ...tx,
-                bucket: "to_check",
-                statusLabel: "À vérifier — Ambiguïté",
-                method: "fuzzy_name",
-                confidence: 0.75,
-                details: "Plusieurs candidats possibles",
-                extractedSender: op.slice(0, 48),
-                memberId: m.id,
-                cardNumber: m.card_number,
-                memberName: `${m.last_name} ${m.first_name}`,
+                bucket: "found",
+                statusLabel: "OK",
+                method,
+                confidence: 1.0,
+                details: method === "direct_card" ? `Code carte ${matched.card_number}` : "Correspondance nom/prénom",
+                extractedSender: senderKey.slice(0, 48),
+                memberId: matched.id,
+                cardNumber: matched.card_number,
+                memberName: `${matched.last_name} ${matched.first_name}`,
                 targetPeriodId: p?.id || null,
                 targetPeriodMonth: p ? Number(p.period_month) : null,
                 targetPeriodLabel: p?.label || null,
-              };
+              });
+            } else {
+              const fuzzy = scoreCandidates(opNorm);
+              items.push({
+                ...tx,
+                bucket: fuzzy.length > 0 ? "to_check" : "not_found",
+                statusLabel: fuzzy.length > 0 ? "À vérifier" : "Non identifié",
+                method: fuzzy.length > 0 ? "fuzzy_name" : "none",
+                confidence: fuzzy.length > 0 ? 0.55 : 0.0,
+                details: cands.length
+                  ? `Code absent : ${cands.join(", ")}`
+                  : fuzzy.length > 0
+                  ? `${fuzzy.length} candidat(s) proche(s)`
+                  : "Aucun adhérent trouvé",
+                extractedSender: senderKey.slice(0, 48),
+                memberId: fuzzy[0]?.m.id || null,
+                cardNumber: fuzzy[0]?.m.card_number || null,
+                memberName: fuzzy[0] ? `${fuzzy[0].m.last_name} ${fuzzy[0].m.first_name}` : null,
+                targetPeriodId: p?.id || null,
+                targetPeriodMonth: p ? Number(p.period_month) : null,
+                targetPeriodLabel: p?.label || null,
+              });
+              if (fuzzy.length > 0) {
+                aiQueue.push({ idx, senderKey, tx, candidates: fuzzy.map((f) => f.m) });
+              }
             }
           }
-          if (idx % 25 === 0 || idx + 1 === txs.length) {
+
+          if (idx % 120 === 0 || idx + 1 === txs.length) {
+            const pct = useAi && aiQueue.length > 0
+              ? Math.round(((idx + 1) * 40) / Math.max(1, txs.length))
+              : Math.round(((idx + 1) * 100) / Math.max(1, txs.length));
             emitTauriEvent("transactions://progress", {
               done: idx + 1,
               total: txs.length,
-              percent: Math.round(((idx + 1) * 100) / Math.max(1, txs.length)),
+              percent: Math.min(99, pct),
             });
+            await yieldFrame();
           }
-          if (matched) {
-            return {
-              ...tx,
+        }
+
+        // Apply sender memory pass for recurring senders already confirmed by card/name
+        const remainingAi = [];
+        for (const q of aiQueue) {
+          const remembered = q.senderKey.length >= 6 ? senderMemory.get(q.senderKey) : null;
+          if (remembered) {
+            items[q.idx] = {
+              ...items[q.idx],
               bucket: "found",
               statusLabel: "OK",
-              method,
-              confidence: 1.0,
-              details: method === "direct_card" ? `Code carte ${matched.card_number}` : "Correspondance nom/prénom",
-              extractedSender: op.slice(0, 48),
-              memberId: matched.id,
-              cardNumber: matched.card_number,
-              memberName: `${matched.last_name} ${matched.first_name}`,
-              targetPeriodId: p?.id || null,
-              targetPeriodMonth: p ? Number(p.period_month) : null,
-              targetPeriodLabel: p?.label || null,
+              method: "sender_memory",
+              confidence: 0.95,
+              details: `Émetteur habituel (${remembered.card_number})`,
+              memberId: remembered.id,
+              cardNumber: remembered.card_number,
+              memberName: `${remembered.last_name} ${remembered.first_name}`,
             };
+          } else {
+            remainingAi.push(q);
           }
-          return {
-            ...tx,
-            bucket: "not_found",
-            statusLabel: "Non identifié",
-            method: "none",
-            confidence: 0.0,
-            details: cands.length ? `Code absent : ${cands.join(", ")}` : "Aucun adhérent trouvé",
-            extractedSender: op.slice(0, 48),
-            memberId: null,
-            cardNumber: null,
-            memberName: null,
-            targetPeriodId: p?.id || null,
-            targetPeriodMonth: p ? Number(p.period_month) : null,
-            targetPeriodLabel: p?.label || null,
+        }
+
+        // Phase 2: Real AI disambiguation via /api/ai-proxy (deduplicated by senderKey)
+        let aiActive = false;
+        let aiRequestsSent = 0;
+        let aiResolvedCount = 0;
+        const aiCfg = window.__NDIMBELENTE_AI_CONFIG__ || {};
+        if (useAi && remainingAi.length > 0) {
+          const groups = new Map();
+          for (const q of remainingAi) {
+            const gKey = q.senderKey || `row_${q.idx}`;
+            if (!groups.has(gKey)) {
+              groups.set(gKey, { sample: q, indices: [q.idx] });
+            } else {
+              groups.get(gKey).indices.push(q.idx);
+            }
+          }
+          const groupList = Array.from(groups.values());
+          const totalGroups = groupList.length;
+          let completedGroups = 0;
+          let cursor = 0;
+          let proxyReachable = true;
+
+          let useDirectBrowser = false;
+          const aiProvider = String(aiCfg.provider || "typesafe").toLowerCase();
+          const aiModel = String(aiCfg.model || (aiProvider === "gemini" ? "gemini-2.0-flash" : aiProvider === "openai" ? "gpt-4o-mini" : "jev-latest"));
+          const aiBase = String(aiCfg.baseUrl || (aiProvider === "gemini" ? "https://generativelanguage.googleapis.com" : aiProvider === "openai" ? "https://api.openai.com/v1" : "https://api.typesafe.ai")).replace(/\/+$/, "");
+          const aiKey = String(aiCfg.apiKey || "").trim();
+
+          const callAiDirect = async (state, criteria, instructions) => {
+            if (!aiKey) return null;
+            if (aiProvider === "typesafe") {
+              const r = await fetch(`${aiBase}/v1/systemone`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", Authorization: `Bearer ${aiKey}` },
+                body: JSON.stringify({
+                  model: aiModel,
+                  state,
+                  questions: { member: { type: "choice", instructions, criteria } },
+                }),
+              });
+              if (!r.ok) return null;
+              const j = await r.json().catch(() => null);
+              const ans = j?.answers?.member;
+              return ans ? { choice: String(ans.choice || "").toUpperCase(), conf: Number(ans.confidence || 0) } : null;
+            }
+            if (aiProvider === "gemini") {
+              const prompt = `${instructions}\n\n${state}\n\nCandidats possibles (réponds UNIQUEMENT en JSON {"choice":"<CODE ou NONE>","confidence":0.0..1.0}):\n${JSON.stringify(criteria)}`;
+              const r = await fetch(
+                `${aiBase}/v1beta/models/${encodeURIComponent(aiModel)}:generateContent?key=${encodeURIComponent(aiKey)}`,
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    contents: [{ parts: [{ text: prompt }] }],
+                    generationConfig: { responseMimeType: "application/json", temperature: 0.0 },
+                  }),
+                }
+              );
+              if (!r.ok) return null;
+              const j = await r.json().catch(() => null);
+              const txt = j?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+              const parsed = JSON.parse(txt);
+              return { choice: String(parsed.choice || "NONE").toUpperCase(), conf: Number(parsed.confidence ?? 0.85) };
+            }
+            // OpenAI-compatible
+            const r = await fetch(`${aiBase}/chat/completions`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", Authorization: `Bearer ${aiKey}` },
+              body: JSON.stringify({
+                model: aiModel,
+                temperature: 0,
+                response_format: { type: "json_object" },
+                messages: [
+                  { role: "system", content: `${instructions} Réponds uniquement en JSON {"choice":"<CODE ou NONE>","confidence":0.0..1.0}.` },
+                  { role: "user", content: `${state}\nCandidats:\n${JSON.stringify(criteria)}` },
+                ],
+              }),
+            });
+            if (!r.ok) return null;
+            const j = await r.json().catch(() => null);
+            const txt = j?.choices?.[0]?.message?.content || "";
+            const parsed = JSON.parse(txt);
+            return { choice: String(parsed.choice || "NONE").toUpperCase(), conf: Number(parsed.confidence ?? 0.85) };
           };
+
+          const callAiForGroup = async (grp) => {
+            if (!proxyReachable && !useDirectBrowser) return;
+            const { tx, candidates } = grp.sample;
+            const criteria = { NONE: "Aucun de ces adhérents ne correspond au libellé bancaire" };
+            for (const c of candidates) {
+              criteria[c.card_number] = `Adhérent ${c.card_number} : ${c.last_name} ${c.first_name}`;
+            }
+            const state = `Opération bancaire du ${tx.dateOperation} (${Number(tx.montant || 0).toFixed(2)} €) — Libellé: ${tx.libelleOperation}`;
+            const instructions =
+              "Identifie quel adhérent de l'association correspond à ce virement bancaire (nom, prénom, abréviation ou code carte). Choisis NONE si aucun ne correspond clairement.";
+            const body = {
+              state,
+              questions: {
+                member: {
+                  type: "choice",
+                  instructions,
+                  criteria,
+                },
+              },
+            };
+            let decision = null;
+            try {
+              if (proxyReachable && !useDirectBrowser) {
+                const r = await fetch("/api/ai-proxy", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ body }),
+                });
+                if (r.status === 404 || r.status === 405) {
+                  proxyReachable = false;
+                  useDirectBrowser = Boolean(aiKey);
+                } else {
+                  const j = await r.json().catch(() => null);
+                  if (r.ok && j?.ok) {
+                    const ans = j.data?.answers?.member;
+                    decision = ans ? { choice: String(ans.choice || "").toUpperCase(), conf: Number(ans.confidence || 0) } : null;
+                  }
+                }
+              }
+              if (!decision && useDirectBrowser) {
+                decision = await callAiDirect(state, criteria, instructions);
+              }
+              if (decision) {
+                aiActive = true;
+                aiRequestsSent += 1;
+                const { choice, conf } = decision;
+                if (choice && choice !== "NONE" && byCard.has(choice)) {
+                  const chosen = byCard.get(choice);
+                  aiResolvedCount += grp.indices.length;
+                  const pctConf = Math.round(conf * 100);
+                  for (const rowIdx of grp.indices) {
+                    items[rowIdx] = {
+                      ...items[rowIdx],
+                      bucket: conf >= 0.72 ? "found" : "to_check",
+                      statusLabel: conf >= 0.72 ? "OK (IA)" : "À vérifier (IA)",
+                      method: "ai_decision",
+                      confidence: conf,
+                      details: `Arbitrage IA (${pctConf}%) — ${chosen.card_number}`,
+                      memberId: chosen.id,
+                      cardNumber: chosen.card_number,
+                      memberName: `${chosen.last_name} ${chosen.first_name}`,
+                    };
+                  }
+                } else if (choice === "NONE" && conf >= 0.75) {
+                  for (const rowIdx of grp.indices) {
+                    items[rowIdx] = {
+                      ...items[rowIdx],
+                      bucket: "not_found",
+                      statusLabel: "Non identifié (IA)",
+                      method: "ai_decision",
+                      confidence: conf,
+                      details: `IA : aucun candidat fiable (${Math.round(conf * 100)}%)`,
+                      memberId: null,
+                      cardNumber: null,
+                      memberName: null,
+                    };
+                  }
+                }
+              }
+            } catch {
+              proxyReachable = false;
+              useDirectBrowser = false;
+            }
+          };
+
+          const workerCount = Math.min(6, totalGroups);
+          const workers = Array.from({ length: workerCount }, async () => {
+            while (cursor < totalGroups && proxyReachable) {
+              const myIdx = cursor++;
+              await callAiForGroup(groupList[myIdx]);
+              completedGroups += 1;
+              const pct = 40 + Math.round((completedGroups * 59) / Math.max(1, totalGroups));
+              emitTauriEvent("transactions://progress", {
+                done: Math.round((pct * txs.length) / 100),
+                total: txs.length,
+                percent: Math.min(99, pct),
+              });
+              await yieldFrame();
+            }
+          });
+          await Promise.all(workers);
+          console.info(
+            `[Ndimbelente AI] ${aiRequestsSent} requête(s) envoyée(s) au fournisseur (${aiResolvedCount} opération(s) résolue(s) par IA).`
+          );
+        }
+
+        emitTauriEvent("transactions://progress", {
+          done: txs.length,
+          total: txs.length,
+          percent: 100,
         });
+
         return {
           year,
           total: items.length,
@@ -2067,8 +2579,8 @@
           toCheckCount: items.filter((i) => i.bucket === "to_check").length,
           notFoundCount: items.filter((i) => i.bucket === "not_found").length,
           ignoredCount: items.filter((i) => i.bucket === "ignored").length,
-          aiEnabled: false,
-          aiProvider: "web-local",
+          aiEnabled: aiActive,
+          aiProvider: aiActive ? (aiCfg.provider || "typesafe") : "web-rules",
           items,
         };
       }
@@ -2080,6 +2592,8 @@
         const year = Number(args.year || new Date().getFullYear());
         const items = Array.isArray(args.items) ? args.items : [];
         const yid = ensureYearSync(db, year);
+        const yRow = queryOne(db, "SELECT monthly_amount FROM contribution_years WHERE id = ?", [yid]);
+        const monthly = Number(yRow?.monthly_amount ?? 20);
         const grouped = new Map();
         let totalAmount = 0;
         let appliedTransactions = 0;
@@ -2093,29 +2607,76 @@
           totalAmount += Number(it.amount);
           appliedTransactions += 1;
         }
+        const entries = Array.from(grouped.values());
+        const totalCells = entries.length;
+        const yieldFrame = () => new Promise((r) => setTimeout(r, 0));
+        emitTauriEvent("transactions://apply-progress", {
+          done: 0,
+          total: totalCells,
+          percent: 2,
+          phase: "Mise à jour des cotisations…",
+        });
+        await yieldFrame();
+
         let updatedCells = 0;
-        for (const { memberId, periodId, sum, notes } of grouped.values()) {
+        for (let i = 0; i < entries.length; i++) {
+          const { memberId, periodId, sum, notes } = entries[i];
           const existing = queryOne(
             db,
             "SELECT id, amount_paid FROM member_period_entries WHERE member_id = ? AND period_id = ?",
             [memberId, periodId]
           );
-          const nextPaid = Number(existing?.amount_paid || 0) + sum;
+          // Replace existing value with the statement total for this period (idempotent — no accumulation across re-imports)
+          const prevPaid = Number(existing?.amount_paid || 0);
+          const changed = !existing || Math.abs(prevPaid - sum) > 0.0001;
           const noteStr = notes.length ? notes.join(" | ") : "Import relevé bancaire";
           if (existing) {
-            db.run(
-              "UPDATE member_period_entries SET amount_paid = ?, note = ? WHERE id = ?",
-              [nextPaid, noteStr, existing.id]
-            );
+            if (changed) {
+              db.run(
+                "UPDATE member_period_entries SET amount_paid = ?, note = ? WHERE id = ?",
+                [sum, noteStr, existing.id]
+              );
+            } else {
+              db.run(
+                "UPDATE member_period_entries SET note = ? WHERE id = ?",
+                [noteStr, existing.id]
+              );
+            }
           } else {
             db.run(
-              "INSERT INTO member_period_entries (id, member_id, period_id, amount_due, amount_paid, note) VALUES (?, ?, ?, 20, ?, ?)",
-              [uuid(), memberId, periodId, nextPaid, noteStr]
+              "INSERT INTO member_period_entries (id, member_id, period_id, amount_due, amount_paid, note) VALUES (?, ?, ?, ?, ?, ?)",
+              [uuid(), memberId, periodId, monthly, sum, noteStr]
             );
           }
           updatedCells += 1;
+          if (updatedCells % 25 === 0 || updatedCells === totalCells) {
+            const pct = Math.round((updatedCells * 85) / Math.max(1, totalCells));
+            emitTauriEvent("transactions://apply-progress", {
+              done: updatedCells,
+              total: totalCells,
+              percent: Math.max(5, Math.min(85, pct)),
+              phase: `Mise à jour des périodes (${updatedCells} / ${totalCells})…`,
+            });
+            await yieldFrame();
+          }
         }
+
+        emitTauriEvent("transactions://apply-progress", {
+          done: totalCells,
+          total: totalCells,
+          percent: 90,
+          phase: "Sauvegarde locale et synchronisation Firebase…",
+        });
+        await yieldFrame();
         await persistDb();
+        await pushFirestoreLive();
+
+        emitTauriEvent("transactions://apply-progress", {
+          done: totalCells,
+          total: totalCells,
+          percent: 100,
+          phase: "Terminé et synchronisé",
+        });
         return { appliedTransactions, updatedCells, totalAmount };
       }
 
@@ -2244,13 +2805,13 @@
       }
 
       case "get_app_version_info":
-        return { version: "0.1.24", channel: "web" };
+        return { version: "0.1.25", channel: "web" };
 
       case "check_for_update":
         return {
           available: false,
-          currentVersion: "0.1.24",
-          latestVersion: "0.1.24",
+          currentVersion: "0.1.25",
+          latestVersion: "0.1.25",
           channel: "web",
           releaseUrl: null,
           downloadUrl: null,

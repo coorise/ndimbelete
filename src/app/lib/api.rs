@@ -642,6 +642,10 @@ pub async fn get_ai_decision_config() -> Result<AiDecisionConfigInfo, String> {
     invoke("get_ai_decision_config", Empty {}).await
 }
 
+pub async fn check_ai_decision_health() -> Result<AiDecisionConfigInfo, String> {
+    invoke("check_ai_decision_health", Empty {}).await
+}
+
 pub async fn preview_bank_statement(
     path: &str,
     sheet: Option<&str>,

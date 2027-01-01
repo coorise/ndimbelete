@@ -101,6 +101,7 @@ pub fn run() {
             commands::export_regulation_pdf,
             // Transactions (bank statement import & matching)
             commands::get_ai_decision_config,
+            commands::check_ai_decision_health,
             commands::preview_bank_statement,
             commands::analyze_bank_transactions,
             commands::apply_bank_transactions,

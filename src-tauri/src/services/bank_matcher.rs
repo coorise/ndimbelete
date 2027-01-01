@@ -81,12 +81,14 @@ pub struct BankAnalysisSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiDecisionConfigInfo {
-    pub provider: String,
-    pub model: String,
-    pub has_key: bool,
+    pub configured: bool,
+    pub healthy: Option<bool>,
+    pub latency_ms: Option<u64>,
+    pub message: String,
 }
 
 pub fn ai_config() -> (String, String, String, Option<String>) {
+    let _ = dotenvy::dotenv();
     let provider = std::env::var("PROVIDER_DECISION_MODEL")
         .ok()
         .or_else(|| option_env!("PROVIDER_DECISION_MODEL").map(String::from))
@@ -116,11 +118,99 @@ pub fn ai_config() -> (String, String, String, Option<String>) {
 }
 
 pub fn ai_config_info() -> AiDecisionConfigInfo {
-    let (provider, model, _, key) = ai_config();
+    let (_, _, _, key) = ai_config();
+    let configured = key.is_some();
     AiDecisionConfigInfo {
-        provider,
-        model,
-        has_key: key.is_some(),
+        configured,
+        healthy: None,
+        latency_ms: None,
+        message: if configured {
+            "Service IA configuré et prêt.".into()
+        } else {
+            "Service IA non configuré (mode règles locales actif).".into()
+        },
+    }
+}
+
+pub fn check_ai_health() -> AiDecisionConfigInfo {
+    let (provider, model, base_url, key_opt) = ai_config();
+    let Some(api_key) = key_opt else {
+        return AiDecisionConfigInfo {
+            configured: false,
+            healthy: Some(false),
+            latency_ms: None,
+            message: "Service IA non configuré (mode règles locales uniquement).".into(),
+        };
+    };
+
+    let started = std::time::Instant::now();
+    let Ok(client) = Client::builder().timeout(Duration::from_secs(12)).build() else {
+        return AiDecisionConfigInfo {
+            configured: true,
+            healthy: Some(false),
+            latency_ms: None,
+            message: "Client HTTP indisponible.".into(),
+        };
+    };
+
+    let ok_res = if provider == "typesafe" {
+        let url = if base_url.is_empty() {
+            "https://api.typesafe.ai/v1/systemone".to_string()
+        } else {
+            format!("{base_url}/v1/systemone")
+        };
+        let m = if model.is_empty() { "jev-latest" } else { &model };
+        let body = json!({
+            "model": m,
+            "state": "Health check ping",
+            "questions": {
+                "ok": {
+                    "type": "choice",
+                    "instructions": "Is this a health check ping?",
+                    "criteria": { "yes": "Health check ping", "no": "Other" }
+                }
+            }
+        });
+        client.post(url).bearer_auth(&api_key).json(&body).send()
+    } else if provider == "gemini" {
+        let m = if model.is_empty() { "gemini-2.0-flash" } else { &model };
+        let base = if base_url.is_empty() {
+            "https://generativelanguage.googleapis.com".to_string()
+        } else {
+            base_url
+        };
+        let url = format!("{base}/v1beta/models/{m}?key={api_key}");
+        client.get(url).send()
+    } else {
+        let base = if base_url.is_empty() {
+            "https://api.openai.com/v1".to_string()
+        } else {
+            base_url
+        };
+        let url = format!("{base}/models");
+        client.get(url).bearer_auth(&api_key).send()
+    };
+
+    let ms = started.elapsed().as_millis() as u64;
+    match ok_res {
+        Ok(res) if res.status().is_success() => AiDecisionConfigInfo {
+            configured: true,
+            healthy: Some(true),
+            latency_ms: Some(ms),
+            message: format!("Service IA opérationnel ({ms} ms)."),
+        },
+        Ok(res) => AiDecisionConfigInfo {
+            configured: true,
+            healthy: Some(false),
+            latency_ms: Some(ms),
+            message: format!("Service IA inaccessible (HTTP {}).", res.status().as_u16()),
+        },
+        Err(_) => AiDecisionConfigInfo {
+            configured: true,
+            healthy: Some(false),
+            latency_ms: Some(ms),
+            message: "Impossible de joindre le service IA (réseau / délai dépassé).".into(),
+        },
     }
 }
 
@@ -703,25 +793,27 @@ fn ai_disambiguate(
 
     if provider == "typesafe" {
         let url = if base_url.is_empty() {
-            "https://api.typesafe.ai/v1/system-one".to_string()
+            "https://api.typesafe.ai/v1/systemone".to_string()
         } else {
-            format!("{base_url}/v1/system-one")
+            format!("{base_url}/v1/systemone")
         };
+        let m = if model.is_empty() { "jev-latest" } else { &model };
         let mut criteria = serde_json::Map::new();
-        for (m, _) in candidates.iter().take(5) {
+        for (m_cand, _) in candidates.iter().take(5) {
             criteria.insert(
-                m.card_number.clone(),
-                json!(format!("Adhérent: {} {} (N° {})", m.last_name, m.first_name, m.card_number)),
+                m_cand.card_number.clone(),
+                json!(format!("Adhérent: {} {} (N° {})", m_cand.last_name, m_cand.first_name, m_cand.card_number)),
             );
         }
         criteria.insert("none".into(), json!("Aucun de ces adhérents ne correspond."));
         let body = json!({
-            "state": { "prompt": prompt, "operation": tx.libelle_operation },
+            "model": m,
+            "state": prompt,
             "questions": {
                 "decision": {
                     "type": "choice",
-                    "prompt": "Quel adhérent correspond à ce virement bancaire ?",
-                    "choices": criteria
+                    "instructions": "Quel adhérent correspond à ce virement bancaire ?",
+                    "criteria": criteria
                 }
             }
         });
@@ -740,7 +832,7 @@ fn ai_disambiguate(
         if choice == "none" {
             return None;
         }
-        return Some((choice, conf, format!("Décision IA TypeSafe ({:.0}%)", conf * 100.0)));
+        return Some((choice, conf, format!("Décision IA ({:.0}%)", conf * 100.0)));
     }
 
     if provider == "gemini" {
