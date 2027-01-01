@@ -841,3 +841,96 @@ pub struct SaveRegulationInput {
     pub version: Option<String>,
     pub is_published: bool,
 }
+
+// —— Bank Statement Transactions ——
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BankTransactionRow {
+    pub row_index: usize,
+    pub date_operation: String,
+    pub month: i32,
+    pub year: Option<i32>,
+    pub libelle_court: String,
+    pub type_operation: String,
+    pub libelle_operation: String,
+    pub valeur: String,
+    pub montant: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BankStatementPreview {
+    pub file_name: String,
+    pub sheets: Vec<String>,
+    pub selected_sheet: String,
+    pub header_row_index: usize,
+    pub detected_year: Option<i32>,
+    pub total_rows: usize,
+    pub total_credit: f64,
+    pub transactions: Vec<BankTransactionRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchedTransaction {
+    pub row_index: usize,
+    pub date_operation: String,
+    pub month: i32,
+    pub libelle_court: String,
+    pub type_operation: String,
+    pub libelle_operation: String,
+    pub valeur: String,
+    pub montant: f64,
+    pub bucket: String,
+    pub status_label: String,
+    pub method: String,
+    pub confidence: f64,
+    pub details: String,
+    pub extracted_sender: String,
+    pub member_id: Option<String>,
+    pub card_number: Option<String>,
+    pub member_name: Option<String>,
+    pub target_period_id: Option<String>,
+    pub target_period_month: Option<i32>,
+    pub target_period_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BankAnalysisSummary {
+    pub year: i32,
+    pub total: usize,
+    pub found_count: usize,
+    pub to_check_count: usize,
+    pub not_found_count: usize,
+    pub ignored_count: usize,
+    pub ai_enabled: bool,
+    pub ai_provider: String,
+    pub items: Vec<MatchedTransaction>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiDecisionConfigInfo {
+    pub provider: String,
+    pub model: String,
+    pub has_key: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyTransactionItem {
+    pub member_id: String,
+    pub period_id: String,
+    pub amount: f64,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyTransactionsResult {
+    pub applied_transactions: usize,
+    pub updated_cells: usize,
+    pub total_amount: f64,
+}

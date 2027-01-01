@@ -1,6 +1,7 @@
 //! Business logic services — auth, cotisation engine, Excel import/export.
 
 pub mod auth_service;
+pub mod bank_matcher;
 pub mod collab;
 pub mod cotisation_engine;
 pub mod escpos;

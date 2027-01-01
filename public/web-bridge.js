@@ -874,6 +874,7 @@
     "create_regulation",
     "update_regulation",
     "delete_regulation",
+    "apply_bank_transactions",
   ]);
 
   // ── Command Router ─────────────────────────────────────────────────────────
@@ -1900,6 +1901,224 @@
         return "Impression / Enregistrement PDF ouvert dans le navigateur.";
       }
 
+      case "get_ai_decision_config":
+        return {
+          provider: "typesafe",
+          model: "",
+          hasKey: false,
+        };
+
+      case "preview_bank_statement": {
+        throw new Error(
+          "Utilisez le sélecteur de fichier Excel dans le navigateur ou l'application Desktop pour importer un relevé."
+        );
+      }
+
+      case "analyze_bank_transactions": {
+        if (currentMemberId()) {
+          throw new Error("Action réservée au personnel autorisé.");
+        }
+        const year = Number(args.year || new Date().getFullYear());
+        const txs = Array.isArray(args.transactions) ? args.transactions : [];
+        const yid = ensureYearSync(db, year);
+        const periods = queryAll(
+          db,
+          "SELECT id, period_month, label FROM contribution_periods WHERE year_id = ? ORDER BY period_month ASC",
+          [yid]
+        );
+        const members = queryAll(
+          db,
+          "SELECT id, card_number, last_name, first_name, payment_method, status FROM members"
+        );
+        const norm = (s) =>
+          String(s || "")
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .toUpperCase()
+            .replace(/[^A-Z0-9\s]/g, " ")
+            .replace(/\s+/g, " ")
+            .trim();
+        const byCard = new Map();
+        for (const m of members) {
+          byCard.set(String(m.card_number || "").toUpperCase().replace(/\s+/g, ""), m);
+        }
+        const mapPeriod = (month) => {
+          for (let i = periods.length - 1; i >= 0; i--) {
+            if (Number(periods[i].period_month) <= month) return periods[i];
+          }
+          return periods[0] || null;
+        };
+        const items = txs.map((tx, idx) => {
+          const p = mapPeriod(Number(tx.month || 1));
+          const txt = norm(`${tx.libelleCourt || ""} ${tx.typeOperation || ""} ${tx.libelleOperation || ""}`);
+          if (
+            txt.includes("COMMISSION") ||
+            txt.includes("FRAIS") ||
+            txt.includes("AGIOS") ||
+            txt.includes("CHEQUE") ||
+            txt.includes("PRELEVEMENT") ||
+            Number(tx.montant || 0) <= 0
+          ) {
+            return {
+              ...tx,
+              bucket: "ignored",
+              statusLabel: "Non applicable",
+              method: "bank_fee",
+              confidence: 1.0,
+              details: "Frais bancaire / débit",
+              extractedSender: tx.libelleCourt || "",
+              memberId: null,
+              cardNumber: null,
+              memberName: null,
+              targetPeriodId: p?.id || null,
+              targetPeriodMonth: p ? Number(p.period_month) : null,
+              targetPeriodLabel: p?.label || null,
+            };
+          }
+          const op = String(tx.libelleOperation || "");
+          const cands = [
+            ...Array.from(op.matchAll(/\b([0-9]{3}[A-Za-z])\b/g)).map((m) => m[1].toUpperCase()),
+            ...Array.from(op.matchAll(/\b([A-Za-z]{2})\s*([0-9]{1,2})\b/g)).map((m) =>
+              (m[1] + m[2]).toUpperCase()
+            ),
+          ];
+          let matched = null;
+          let method = "none";
+          for (const c of cands) {
+            if (byCard.has(c)) {
+              matched = byCard.get(c);
+              method = "direct_card";
+              break;
+            }
+          }
+          const opNorm = norm(op);
+          if (!matched) {
+            const nameHits = members.filter((m) => {
+              const ln = norm(m.last_name);
+              const fn = norm(m.first_name).split(" ")[0] || "";
+              return ln.length >= 3 && fn.length >= 3 && opNorm.includes(ln) && opNorm.includes(fn);
+            });
+            if (nameHits.length === 1) {
+              matched = nameHits[0];
+              method = "exact_name";
+            } else if (nameHits.length > 1) {
+              const m = nameHits[0];
+              return {
+                ...tx,
+                bucket: "to_check",
+                statusLabel: "À vérifier — Ambiguïté",
+                method: "fuzzy_name",
+                confidence: 0.75,
+                details: "Plusieurs candidats possibles",
+                extractedSender: op.slice(0, 48),
+                memberId: m.id,
+                cardNumber: m.card_number,
+                memberName: `${m.last_name} ${m.first_name}`,
+                targetPeriodId: p?.id || null,
+                targetPeriodMonth: p ? Number(p.period_month) : null,
+                targetPeriodLabel: p?.label || null,
+              };
+            }
+          }
+          if (idx % 25 === 0 || idx + 1 === txs.length) {
+            emitTauriEvent("transactions://progress", {
+              done: idx + 1,
+              total: txs.length,
+              percent: Math.round(((idx + 1) * 100) / Math.max(1, txs.length)),
+            });
+          }
+          if (matched) {
+            return {
+              ...tx,
+              bucket: "found",
+              statusLabel: "OK",
+              method,
+              confidence: 1.0,
+              details: method === "direct_card" ? `Code carte ${matched.card_number}` : "Correspondance nom/prénom",
+              extractedSender: op.slice(0, 48),
+              memberId: matched.id,
+              cardNumber: matched.card_number,
+              memberName: `${matched.last_name} ${matched.first_name}`,
+              targetPeriodId: p?.id || null,
+              targetPeriodMonth: p ? Number(p.period_month) : null,
+              targetPeriodLabel: p?.label || null,
+            };
+          }
+          return {
+            ...tx,
+            bucket: "not_found",
+            statusLabel: "Non identifié",
+            method: "none",
+            confidence: 0.0,
+            details: cands.length ? `Code absent : ${cands.join(", ")}` : "Aucun adhérent trouvé",
+            extractedSender: op.slice(0, 48),
+            memberId: null,
+            cardNumber: null,
+            memberName: null,
+            targetPeriodId: p?.id || null,
+            targetPeriodMonth: p ? Number(p.period_month) : null,
+            targetPeriodLabel: p?.label || null,
+          };
+        });
+        return {
+          year,
+          total: items.length,
+          foundCount: items.filter((i) => i.bucket === "found").length,
+          toCheckCount: items.filter((i) => i.bucket === "to_check").length,
+          notFoundCount: items.filter((i) => i.bucket === "not_found").length,
+          ignoredCount: items.filter((i) => i.bucket === "ignored").length,
+          aiEnabled: false,
+          aiProvider: "web-local",
+          items,
+        };
+      }
+
+      case "apply_bank_transactions": {
+        if (currentMemberId()) {
+          throw new Error("Action réservée au personnel autorisé.");
+        }
+        const year = Number(args.year || new Date().getFullYear());
+        const items = Array.isArray(args.items) ? args.items : [];
+        const yid = ensureYearSync(db, year);
+        const grouped = new Map();
+        let totalAmount = 0;
+        let appliedTransactions = 0;
+        for (const it of items) {
+          if (!it.memberId || !it.periodId || Number(it.amount || 0) <= 0) continue;
+          const k = `${it.memberId}::${it.periodId}`;
+          const prev = grouped.get(k) || { memberId: it.memberId, periodId: it.periodId, sum: 0, notes: [] };
+          prev.sum += Number(it.amount);
+          if (it.note) prev.notes.push(it.note);
+          grouped.set(k, prev);
+          totalAmount += Number(it.amount);
+          appliedTransactions += 1;
+        }
+        let updatedCells = 0;
+        for (const { memberId, periodId, sum, notes } of grouped.values()) {
+          const existing = queryOne(
+            db,
+            "SELECT id, amount_paid FROM member_period_entries WHERE member_id = ? AND period_id = ?",
+            [memberId, periodId]
+          );
+          const nextPaid = Number(existing?.amount_paid || 0) + sum;
+          const noteStr = notes.length ? notes.join(" | ") : "Import relevé bancaire";
+          if (existing) {
+            db.run(
+              "UPDATE member_period_entries SET amount_paid = ?, note = ? WHERE id = ?",
+              [nextPaid, noteStr, existing.id]
+            );
+          } else {
+            db.run(
+              "INSERT INTO member_period_entries (id, member_id, period_id, amount_due, amount_paid, note) VALUES (?, ?, ?, 20, ?, ?)",
+              [uuid(), memberId, periodId, nextPaid, noteStr]
+            );
+          }
+          updatedCells += 1;
+        }
+        await persistDb();
+        return { appliedTransactions, updatedCells, totalAmount };
+      }
+
       case "list_printers":
         return [{ name: "Imprimante navigateur (Web)", isDefault: true }];
 
@@ -2025,13 +2244,13 @@
       }
 
       case "get_app_version_info":
-        return { version: "0.1.23", channel: "web" };
+        return { version: "0.1.24", channel: "web" };
 
       case "check_for_update":
         return {
           available: false,
-          currentVersion: "0.1.23",
-          latestVersion: "0.1.23",
+          currentVersion: "0.1.24",
+          latestVersion: "0.1.24",
           channel: "web",
           releaseUrl: null,
           downloadUrl: null,

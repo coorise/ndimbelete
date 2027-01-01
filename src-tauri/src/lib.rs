@@ -99,6 +99,11 @@ pub fn run() {
             commands::update_regulation,
             commands::delete_regulation,
             commands::export_regulation_pdf,
+            // Transactions (bank statement import & matching)
+            commands::get_ai_decision_config,
+            commands::preview_bank_statement,
+            commands::analyze_bank_transactions,
+            commands::apply_bank_transactions,
             // Settings
             commands::get_settings,
             commands::update_settings,

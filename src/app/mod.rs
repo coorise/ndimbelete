@@ -17,6 +17,7 @@ use lib::provide_theme;
 use pages::{
     CollaborationPage, CotisationsPage, LandingPage, LoginPage, MembersPage, OverviewPage,
     PlanningPage, ProfilePage, RegulationsPage, SettingsPage, SetupPage, StaffPage,
+    TransactionsPage,
 };
 
 #[component]
@@ -60,6 +61,7 @@ fn AppRoutes() -> impl IntoView {
                 <Route path=path!("regulations") view=RegulationsPage />
                 <Route path=path!("members") view=MembersPage />
                 <Route path=path!("cotisations") view=CotisationsPage />
+                <Route path=path!("transactions") view=TransactionsPage />
                 <Route path=path!("planning") view=PlanningPage />
                 <Route path=path!("profile") view=ProfilePage />
                 <Route path=path!("settings") view=SettingsPage />
