@@ -576,6 +576,46 @@ pub async fn list_overview_members(
     .await
 }
 
+// —— Regulations / Terms of Use ——
+
+#[derive(Serialize)]
+struct CreateRegulationArg<'a> {
+    input: &'a SaveRegulationInput,
+}
+
+#[derive(Serialize)]
+struct UpdateRegulationArg<'a> {
+    id: &'a str,
+    input: &'a SaveRegulationInput,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportRegulationPdfArg<'a> {
+    id: &'a str,
+    dest_path: Option<&'a str>,
+}
+
+pub async fn list_regulations() -> Result<Vec<Regulation>, String> {
+    invoke("list_regulations", Empty {}).await
+}
+
+pub async fn create_regulation(input: &SaveRegulationInput) -> Result<Regulation, String> {
+    invoke("create_regulation", CreateRegulationArg { input }).await
+}
+
+pub async fn update_regulation(id: &str, input: &SaveRegulationInput) -> Result<Regulation, String> {
+    invoke("update_regulation", UpdateRegulationArg { id, input }).await
+}
+
+pub async fn delete_regulation(id: &str) -> Result<(), String> {
+    invoke("delete_regulation", IdArg { id }).await
+}
+
+pub async fn export_regulation_pdf(id: &str, dest_path: Option<&str>) -> Result<String, String> {
+    invoke("export_regulation_pdf", ExportRegulationPdfArg { id, dest_path }).await
+}
+
 // —— Excel ——
 
 pub async fn preview_excel(

@@ -10,6 +10,7 @@ fn fr() -> Dict {
     HashMap::from([
         ("nav.overview", "Vue d'ensemble"),
         ("nav.staff", "Personnel"),
+        ("nav.regulations", "Règlements"),
         ("nav.members", "Membres"),
         ("nav.cotisations", "Cotisations"),
         ("nav.planning", "Planning"),
@@ -248,6 +249,7 @@ fn en() -> Dict {
     HashMap::from([
         ("nav.overview", "Overview"),
         ("nav.staff", "Staff"),
+        ("nav.regulations", "Regulations"),
         ("nav.members", "Members"),
         ("nav.cotisations", "Contributions"),
         ("nav.planning", "Planning"),
@@ -486,6 +488,7 @@ fn es() -> Dict {
     HashMap::from([
         ("nav.overview", "Resumen"),
         ("nav.staff", "Personal"),
+        ("nav.regulations", "Reglamentos"),
         ("nav.members", "Miembros"),
         ("nav.cotisations", "Cuotas"),
         ("nav.planning", "Planificación"),
@@ -666,6 +669,7 @@ fn de() -> Dict {
     HashMap::from([
         ("nav.overview", "Übersicht"),
         ("nav.staff", "Personal"),
+        ("nav.regulations", "Regeln"),
         ("nav.members", "Mitglieder"),
         ("nav.cotisations", "Beiträge"),
         ("nav.planning", "Planung"),

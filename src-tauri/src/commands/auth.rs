@@ -16,6 +16,7 @@ fn member_permissions() -> Vec<String> {
         "analytics:read".into(),
         "planning:read".into(),
         "cotisations:read".into(),
+        "regulations:read".into(),
         "collab:pull".into(),
     ]
 }

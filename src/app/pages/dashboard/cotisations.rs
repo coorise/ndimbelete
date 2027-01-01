@@ -680,10 +680,25 @@ pub fn CotisationsPage() -> impl IntoView {
                     <input
                         class="tap-target w-28 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3"
                         type="number"
+                        min="2000"
+                        max="2100"
                         prop:value=move || year.get()
+                        on:input=move |ev| {
+                            let raw = event_target_value(&ev);
+                            if raw.len() == 4 {
+                                if let Ok(y) = raw.parse::<i32>() {
+                                    if (2000..=2100).contains(&y) && y != year.get_untracked() {
+                                        year.set(y);
+                                    }
+                                }
+                            }
+                        }
                         on:change=move |ev| {
                             if let Ok(y) = event_target_value(&ev).parse::<i32>() {
-                                year.set(y);
+                                let clamped = y.clamp(2000, 2100);
+                                if clamped != year.get_untracked() {
+                                    year.set(clamped);
+                                }
                             }
                         }
                     />

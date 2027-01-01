@@ -106,7 +106,49 @@ pub fn should_mark_demissionnaire(
     unpaid_months(cells, as_of) >= 6
 }
 
-/// Ensure period entries exist for a member+year, creating missing ones at base due.
+/// Compute the ending balance of `year_num - 1` for a member so it can be carried
+/// forward into `year_num`'s `prior_december_debt`.
+fn previous_year_ending_balance(
+    conn: &Connection,
+    member_id: &str,
+    year_num: i32,
+) -> Option<f64> {
+    let prev_year_id: String = conn
+        .query_row(
+            "SELECT id FROM contribution_years WHERE year = ?1",
+            [year_num - 1],
+            |r| r.get(0),
+        )
+        .ok()?;
+
+    // Prefer the last period's running balance (last_due - last_paid), matching recalculate_member_year.
+    let last_cell: Option<(f64, Option<f64>)> = conn
+        .query_row(
+            "SELECT e.amount_due, e.amount_paid
+             FROM contribution_periods p
+             JOIN member_period_entries e ON e.period_id = p.id AND e.member_id = ?1
+             WHERE p.year_id = ?2
+             ORDER BY p.period_month DESC
+             LIMIT 1",
+            params![member_id, &prev_year_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+
+    if let Some((due, paid)) = last_cell {
+        return Some(due - paid.unwrap_or(0.0));
+    }
+
+    conn.query_row(
+        "SELECT december_debt FROM member_year_meta WHERE member_id = ?1 AND year_id = ?2",
+        params![member_id, &prev_year_id],
+        |r| r.get(0),
+    )
+    .ok()
+}
+
+/// Ensure period entries exist for a member+year, creating missing ones at base due
+/// and carrying over the previous year's ending balance into `prior_december_debt`.
 pub fn ensure_member_period_entries(
     conn: &Connection,
     member_id: &str,
@@ -115,6 +157,7 @@ pub fn ensure_member_period_entries(
 ) -> Result<(), String> {
     let periods = load_periods(conn, year_id)?;
     let due = period_due_base(monthly_amount);
+    let mut created_any_period = false;
 
     for p in &periods {
         let exists: i64 = conn
@@ -133,26 +176,73 @@ pub fn ensure_member_period_entries(
                 params![id, member_id, p.id, due],
             )
             .map_err(|e| e.to_string())?;
+            created_any_period = true;
         }
     }
 
-    // Ensure year meta row
-    let meta_exists: i64 = conn
+    let year_num: Option<i32> = conn
         .query_row(
-            "SELECT COUNT(*) FROM member_year_meta WHERE member_id = ?1 AND year_id = ?2",
+            "SELECT year FROM contribution_years WHERE id = ?1",
+            [year_id],
+            |r| r.get(0),
+        )
+        .ok();
+    let carried_prior = year_num
+        .and_then(|y| previous_year_ending_balance(conn, member_id, y))
+        .unwrap_or(0.0);
+
+    // Ensure year meta row
+    let existing_prior: Option<f64> = conn
+        .query_row(
+            "SELECT prior_december_debt FROM member_year_meta WHERE member_id = ?1 AND year_id = ?2",
             params![member_id, year_id],
             |r| r.get(0),
         )
-        .map_err(|e| e.to_string())?;
+        .ok();
 
-    if meta_exists == 0 {
-        let id = Uuid::new_v4().to_string();
-        conn.execute(
-            "INSERT INTO member_year_meta (id, member_id, year_id, prior_december_debt, ristourne, total_paid, december_debt)
-             VALUES (?1, ?2, ?3, 0, 0, 0, 0)",
-            params![id, member_id, year_id],
-        )
-        .map_err(|e| e.to_string())?;
+    let mut need_rebuild = false;
+    match existing_prior {
+        None => {
+            let id = Uuid::new_v4().to_string();
+            conn.execute(
+                "INSERT INTO member_year_meta (id, member_id, year_id, prior_december_debt, ristourne, total_paid, december_debt)
+                 VALUES (?1, ?2, ?3, ?4, 0, 0, ?5)",
+                params![id, member_id, year_id, carried_prior, carried_prior.max(0.0)],
+            )
+            .map_err(|e| e.to_string())?;
+            need_rebuild = true;
+        }
+        Some(cur_prior) => {
+            // Auto-sync carry-over when a new year was initialized with 0 prior debt
+            // and has no payments recorded yet.
+            if cur_prior.abs() < 0.001 && carried_prior.abs() > 0.001 {
+                let paid_cnt: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM member_period_entries e
+                         JOIN contribution_periods p ON p.id = e.period_id
+                         WHERE e.member_id = ?1 AND p.year_id = ?2
+                           AND COALESCE(e.amount_paid, 0) > 0.001",
+                        params![member_id, year_id],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                if paid_cnt == 0 {
+                    conn.execute(
+                        "UPDATE member_year_meta SET prior_december_debt = ?1
+                         WHERE member_id = ?2 AND year_id = ?3",
+                        params![carried_prior, member_id, year_id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    need_rebuild = true;
+                }
+            } else if created_any_period {
+                need_rebuild = true;
+            }
+        }
+    }
+
+    if need_rebuild {
+        rebuild_running_dues(conn, member_id, year_id, monthly_amount)?;
     }
 
     Ok(())

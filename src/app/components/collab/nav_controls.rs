@@ -216,7 +216,7 @@ pub fn CollabNavControls() -> impl IntoView {
                         }
                     >
                         <span aria-hidden="true">"↑"</span>
-                        <span class="hidden sm:inline">{move || i18n.t("collab.push")}</span>
+                        <span class="hidden xl:inline">{move || i18n.t("collab.push")}</span>
                         <Show when=move || {
                             status.get().map(|s| s.dirty && s.local_change_count > 0).unwrap_or(false)
                         }>
@@ -244,7 +244,7 @@ pub fn CollabNavControls() -> impl IntoView {
                     }
                 >
                     <span aria-hidden="true">"↓"</span>
-                    <span class="hidden sm:inline">{move || i18n.t("collab.pull")}</span>
+                    <span class="hidden xl:inline">{move || i18n.t("collab.pull")}</span>
                     <Show when=move || {
                         status.get().map(|s| s.remote_ahead_count > 0).unwrap_or(false)
                     }>
@@ -266,8 +266,8 @@ pub fn CollabNavControls() -> impl IntoView {
                         });
                     }
                 >
-                    <span class="hidden lg:inline">{move || i18n.t("collab.disconnect")}</span>
-                    <span class="lg:hidden">"✕"</span>
+                    <span class="hidden xl:inline">{move || i18n.t("collab.disconnect")}</span>
+                    <span class="xl:hidden">"✕"</span>
                 </button>
             </Show>
         </div>

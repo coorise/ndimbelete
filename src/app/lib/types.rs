@@ -815,3 +815,29 @@ pub struct ActivityEntry {
     pub summary: String,
     pub created_at: String,
 }
+
+// —— Regulations / Terms of Use ——
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Regulation {
+    pub id: String,
+    pub title: String,
+    pub category: String,
+    pub content_html: String,
+    pub version: String,
+    pub is_published: bool,
+    pub updated_by: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveRegulationInput {
+    pub title: String,
+    pub category: Option<String>,
+    pub content_html: String,
+    pub version: Option<String>,
+    pub is_published: bool,
+}

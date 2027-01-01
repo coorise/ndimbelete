@@ -239,6 +239,21 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
     add_column_if_missing(conn, "ALTER TABLE members ADD COLUMN password_hash TEXT;")?;
     backfill_member_passwords(conn)?;
 
+    // Regulations / Terms of Use documents
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS regulations (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'Règlement intérieur',
+            content_html TEXT NOT NULL DEFAULT '',
+            version TEXT NOT NULL DEFAULT '1.0',
+            is_published INTEGER NOT NULL DEFAULT 1,
+            updated_by TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );",
+    )?;
+
     // Member roles + payment method (Excel VIREMENT BANQUAIRE split).
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS member_roles (

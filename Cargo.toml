@@ -1,6 +1,6 @@
 [package]
 name = "ndimbelente-ui"
-version = "0.1.19"
+version = "0.1.20"
 edition = "2021"
 
 [dependencies]
@@ -39,14 +39,14 @@ web-sys = { version = "0.3", features = [
 [workspace]
 members = ["src-tauri"]
 
-# Dev profile: fast compilation, low disk footprint, line-table backtraces only
+# Dev profile: fast compilation, minimal disk footprint (no heavy PDB/DWARF debug symbols)
 [profile.dev]
 opt-level = 0
-debug = 1
+debug = 0
 
 # Optimize all dependencies in dev mode for fast runtime and minimal cache bloat
 [profile.dev.package."*"]
-opt-level = 2
+opt-level = 1
 debug = 0
 
 # Release optimizations for the desktop binary (Tauri).
